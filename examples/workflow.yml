@@ -1,0 +1,25 @@
+# Copy to .github/workflows/pr-risk.yml
+name: PR Risk Index
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pr-risk-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-risk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: argodevops/internal-pr-risk-index@v1
+        # with:
+        #   merge-token: ${{ steps.app-token.outputs.token }}   # only for auto-merge in enforce mode

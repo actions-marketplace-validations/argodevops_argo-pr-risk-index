@@ -1,0 +1,64 @@
+name: PR Risk Index
+description: Scores a pull request 0-100 from the repo's .github/pr-risk.yml, comments the breakdown, labels it, and gates or auto-merges it by tier.
+
+inputs:
+  github-token:
+    description: Token for reading the PR and writing the comment and label. GITHUB_TOKEN is enough.
+    required: false
+    default: ${{ github.token }}
+  merge-token:
+    description: >
+      GitHub App or fine-grained token used only to switch on auto-merge. Leave empty to never
+      auto-merge. Don't use GITHUB_TOKEN here: a merge made with it doesn't start push workflows (deploys).
+    required: false
+    default: ""
+  config-path:
+    description: Path of the config file, read from the PR's base branch.
+    required: false
+    default: .github/pr-risk.yml
+  workflow-path:
+    description: Path of the calling workflow; a PR changing it counts as critical (with protect_config).
+    required: false
+    default: .github/workflows/pr-risk.yml
+  mode:
+    description: Override the config's mode (advisory or enforce).
+    required: false
+    default: ""
+  comment:
+    description: Post/update the PR comment (true/false).
+    required: false
+    default: "true"
+
+outputs:
+  score:
+    description: Risk score 0-100
+    value: ${{ steps.score.outputs.score }}
+  tier:
+    description: Tier name
+    value: ${{ steps.score.outputs.tier }}
+  satisfied:
+    description: Whether the tier's approval and AI-review requirements are met
+    value: ${{ steps.score.outputs.satisfied }}
+  json:
+    description: The full result as JSON
+    value: ${{ steps.score.outputs.json }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: python -m pip install --quiet --disable-pip-version-check -r "$GITHUB_ACTION_PATH/requirements.txt"
+    - id: score
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        PR_RISK_TOKEN: ${{ inputs.github-token }}
+        PR_RISK_MERGE_TOKEN: ${{ inputs.merge-token }}
+        PR_RISK_CONFIG: ${{ inputs.config-path }}
+        PR_RISK_WORKFLOW_PATH: ${{ inputs.workflow-path }}
+        PR_RISK_MODE: ${{ inputs.mode }}
+        PR_RISK_COMMENT: ${{ inputs.comment }}
+      run: python -m pr_risk.main

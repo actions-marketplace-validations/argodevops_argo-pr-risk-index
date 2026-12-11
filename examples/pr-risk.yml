@@ -1,0 +1,33 @@
+# Copy to .github/pr-risk.yml and edit. Anything left out comes from
+# pr_risk/default-config.yml in argodevops/internal-pr-risk-index.
+
+version: 1
+mode: advisory
+
+signals:
+  surface_area:
+    areas: [src, infra, .github]
+
+  critical_files:
+    paths:
+      "src/auth/**": 100
+      ".github/workflows/**": 90
+      "infra/**": 70
+      "**/migrations/**": 80
+
+  deploy_blast_radius:
+    default: 50
+    paths:
+      "infra/**": 100
+      "src/**": 70
+      "**/*.md": 0
+      "docs/**": 0
+
+  validation:
+    test_paths: ["tests/**", "**/*.test.*"]
+
+approvals:
+  max_required: null
+
+overrides:
+  force_review_label: needs-review

@@ -1,0 +1,98 @@
+# Default PR Risk Index config.
+#
+# A repo's own .github/pr-risk.yml is merged over this file: top-level sections
+# and each signal are merged key by key, and any value you set (including a list
+# or a `paths` map) replaces the default value whole.
+
+version: 1
+
+# advisory: score, comment and label only; the check always passes.
+# enforce:  the check fails until the tier's requirements are met, and
+#           auto-merge is switched on for tiers that allow it.
+mode: advisory
+
+signals:
+  size:
+    weight: 0.20
+    scale: log            # log or linear, between low_lines and high_lines
+    low_lines: 50         # at or below = 0% risk
+    high_lines: 1000      # at or above = 100% risk
+    ignore:               # not counted towards size or surface area
+      - "**/package-lock.json"
+      - "**/yarn.lock"
+      - "**/pnpm-lock.yaml"
+      - "**/poetry.lock"
+      - "**/uv.lock"
+      - "**/*.min.js"
+      - "**/*.snap"
+
+  surface_area:
+    weight: 0.15
+    high_files: 25        # this many files (or more) = 100%
+    areas: []             # top-level folders; touching several widens the change
+    area_each: 20         # % added for each area beyond the first
+
+  critical_files:
+    weight: 0.30
+    default: 0            # % for a file matching no pattern
+    paths:                # highest matching % across the PR's files
+      ".github/**": 90
+      "**/Dockerfile": 60
+      "**/*.tf": 70
+      "**/migrations/**": 80
+      "**/*.sql": 70
+
+  deploy_blast_radius:
+    weight: 0.15
+    default: 50
+    paths:
+      "**/*.md": 0
+      "docs/**": 0
+      "**/LICENSE": 0
+
+  validation:
+    weight: 0.20
+    baseline: 50          # % before adjustments; 0 when no code changed
+    test_paths:
+      - "**/test/**"
+      - "**/tests/**"
+      - "**/__tests__/**"
+      - "**/test_*.py"
+      - "**/*_test.*"
+      - "**/*.test.*"
+      - "**/*.spec.*"
+    non_code_paths:       # changes here don't need tests
+      - "**/*.md"
+      - "docs/**"
+      - "**/LICENSE"
+    tests_changed_with_code: -30
+    ai_review_clean: -30  # the AI reviewer has reviewed and left no open threads
+    ai_comment_each: 10   # per open (unresolved, not outdated) AI review thread
+    ai_comment_cap: 50
+
+ai_review:
+  # Logins are compared without "[bot]" and ignoring case.
+  reviewers:
+    - copilot-pull-request-reviewer
+    - copilot
+
+approvals:
+  eligible_associations: [OWNER, MEMBER, COLLABORATOR]
+  count_stale: true       # count approvals given on an earlier commit
+  max_required: null      # cap, e.g. 1 for a repo with a single reviewer
+
+# First tier whose max is >= the score applies.
+# require_ai_review: met by an AI review, or by one human approval instead.
+tiers:
+  - { name: none,   max: 5,   approvals: 0, require_ai_review: false, auto_merge: true,  label: "risk:none" }
+  - { name: low,    max: 15,  approvals: 0, require_ai_review: true,  auto_merge: true,  label: "risk:low" }
+  - { name: medium, max: 60,  approvals: 1, require_ai_review: false, auto_merge: false, label: "risk:medium" }
+  - { name: high,   max: 100, approvals: 2, require_ai_review: false, auto_merge: false, label: "risk:high" }
+
+auto_merge:
+  method: squash          # merge, squash or rebase
+
+overrides:
+  force_review_label: needs-review   # moves the PR into the first tier needing a human
+  never_auto_merge_authors: []
+  protect_config: true    # a PR changing this config or workflow scores critical 100
