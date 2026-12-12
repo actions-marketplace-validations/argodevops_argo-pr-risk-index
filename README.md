@@ -14,7 +14,7 @@ The score is a weighted average of five signals, each measured from the diff:
 | `surface_area` | 0.15 | Files and top-level areas touched |
 | `critical_files` | 0.30 | The riskiest changed file, from your `paths` map (auth, money, infra, CI) |
 | `deploy_blast_radius` | 0.15 | What merging deploys, from your `paths` map |
-| `validation` | 0.20 | Starts at 50%: tests changed with the code −30, a clean Copilot review −30, each open Copilot comment +10 |
+| `validation` | 0.20 | Starts at 50%: tests changed with the code −30, a clean Copilot review −30, each open Copilot thread +10 up to the configured cap |
 
 The score picks a tier:
 
