@@ -122,8 +122,8 @@ person approves them, so the re-score workflow can't pick up Copilot's review by
 `ai_review.wait_minutes` (e.g. 10) and the run started by a push waits for Copilot instead:
 when Copilot hasn't reviewed the PR's latest commit and a clean review would put the PR in a
 tier that needs one (low), the run polls every 15 seconds until it has, then scores with the
-review counted. This
-uses runner minutes while it waits (Copilot usually takes 1–3 minutes), and only for PRs in
+review counted.
+This uses runner minutes while it waits (Copilot usually takes 1–3 minutes), but only when a clean review would put the PR in that tier.
 that tier. A new push cancels a run that is still waiting.
 
 The re-score workflow still re-runs the check when a person reviews. GitHub Actions has no
