@@ -58,6 +58,22 @@ push ──► Copilot reviews the latest commit ──► open comments? ──
 
 ## Setup
 
+### Org setup (once)
+
+- **Custom property:** `pr-risk-index`, type true/false (Org → Settings → Custom properties).
+  `true` means "this repo runs PR Risk Index".
+- **Org ruleset "PR Risk Index":** a branch ruleset for the default branch of repositories where
+  `pr-risk-index` is `true`. It has one rule, **Require status checks to pass** with `pr-risk`
+  (GitHub Actions). Org admins can bypass it when merging a pull request, as an escape hatch for
+  changes nobody else can approve.
+- **Approvals:** the org ruleset requiring 1 approving review stays as it is. Copilot's
+  **Approve** review counts towards it, so low-risk PRs can auto-merge. Medium and high PRs
+  still need a person, because `pr-risk` only counts human approvals.
+- **Copilot review:** an org ruleset with **Automatically request Copilot code review** and
+  **Review new pushes** for the repos that use it.
+
+### Adding a repo
+
 1. **Workflows:**
    - Copy [`examples/workflow.yml`](examples/workflow.yml) to `.github/workflows/pr-risk.yml`.
      It runs on `pull_request_target`, so a PR can't edit the workflow that judges it. Never
@@ -66,24 +82,28 @@ push ──► Copilot reviews the latest commit ──► open comments? ──
      `.github/workflows/pr-risk-rescore.yml`. It re-runs the check when someone reviews. Its
      job must not be called `pr-risk`.
 2. **Config:** copy [`examples/pr-risk-instructions.yml`](examples/pr-risk-instructions.yml)
-   to `.github/pr-risk-instructions.yml` and set your paths. Every option is described in
-   [`pr_risk/default-config.yml`](pr_risk/default-config.yml), and anything you leave out
-   comes from there.
-3. **Copilot:**
-   - In a branch ruleset, turn on **Automatically request Copilot code review** with
-     **Review new pushes**.
-   - Add `.github/copilot-instructions.md` saying what matters in the repo.
-4. **Advisory first:** run with `mode: advisory` for a couple of weeks and compare the scores
-   with your own judgement.
+   to `.github/pr-risk-instructions.yml` and set your paths, with `mode: advisory`. Every option
+   is described in [`pr_risk/default-config.yml`](pr_risk/default-config.yml), and anything you
+   leave out comes from there. Add `.github/copilot-instructions.md` saying what matters in the
+   repo.
+3. **Turn it on:** once the workflows are merged, set **`pr-risk-index` = true** in the repo's
+   **Settings → Custom properties**. The org ruleset then requires `pr-risk`. Set it only after
+   the workflow is in place: otherwise every PR waits for a check that never runs.
+4. **Advisory first:** compare the scores with your own judgement for a couple of weeks. The
+   check always passes in advisory mode.
 5. **Enforce:**
-   - Set `mode: enforce`.
-   - In the branch ruleset, set required approvals to 0 and make `pr-risk` and your tests
-     required checks.
-   - Add `.github/workflows/` to `CODEOWNERS` with **Require review from Code Owners**, so a
-     PR can't add its own passing `pr-risk` job.
-   - Turn on **Allow auto-merge**.
-   - Pass a `merge-token`: a GitHub App token or a fine-grained token. A merge made with
-     `GITHUB_TOKEN` doesn't start deploy workflows.
+   - Set `mode: enforce` in the config. The mode lives only there, not in the property.
+   - Add a repo ruleset making the repo's own test jobs required checks. Their names differ per
+     repo, which is why they aren't in the org ruleset. Tests must run on every PR (no `paths:`
+     filter), or PRs they skip can never merge.
+   - Turn on **Settings → General → Allow auto-merge**.
+   - Pass a `merge-token`, which switches auto-merge on:
+     - `${{ github.token }}`, with `contents: write` in the workflow's permissions. A merge
+       made with it starts no workflows, so builds and tests on `main` don't run after an
+       auto-merge.
+     - A GitHub App or fine-grained token avoids that.
+   - Optionally, add `.github/workflows/` to `CODEOWNERS` with **Require review from Code
+     Owners**, so a PR can't add its own passing `pr-risk` job.
 
 | Input | Default | Use |
 | --- | --- | --- |
