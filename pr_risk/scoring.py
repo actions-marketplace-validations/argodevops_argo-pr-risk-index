@@ -71,6 +71,7 @@ class Signal:
     measured: str
     notes: list[str] = field(default_factory=list)
     points: float = 0.0  # filled in once weights are normalised
+    why: str = ""        # one plain-English line for the PR comment
 
 
 @dataclass
@@ -136,11 +137,18 @@ def size_signal(cfg: dict, files: list[dict], recent: Recent | None = None) -> S
     if dels and dw != 1:
         notes.append(f"+{adds} −{dels}, deletions count {dw:.0%}")
     measured = f"{round(lines)} lines"
+    why = f"{round(lines)} lines changed"
+    if dels and dw != 1:
+        why += f" (+{adds} −{dels}; deleted lines count {dw:.0%})"
+    if ignored:
+        why += f", {ignored} lockfile/generated file(s) not counted"
     if recent_lines:
         measured += f" + {round(recent_lines)} recent"
         notes.append(f"{recent.prs} PR(s) by the same author auto-merged in the last "
                      f"{s.get('recent_window_hours')}h count too")
-    return Signal("size", "Size", s["weight"], _clamp(risk), measured, notes)
+        why += (f", plus {round(recent_lines)} from {recent.prs} low-risk PR(s) by the same author "
+                f"merged in the last {s.get('recent_window_hours')}h")
+    return Signal("size", "Size", s["weight"], _clamp(risk), measured, notes, why=why)
 
 
 def surface_signal(cfg: dict, files: list[dict]) -> Signal:
@@ -156,7 +164,13 @@ def surface_signal(cfg: dict, files: list[dict]) -> Signal:
     if areas:
         measured += f", {len(touched)} area(s)"
     notes = [f"areas: {', '.join(touched)}"] if len(touched) > 1 else []
-    return Signal("surface_area", "Surface area", s["weight"], _clamp(max(file_risk, area_risk)), measured, notes)
+    why = f"{n} file{'s' if n != 1 else ''}"
+    if areas:
+        why += f" in {len(touched)} area{'s' if len(touched) != 1 else ''}"
+        if len(touched) > 1:
+            why += f" ({', '.join(touched)})"
+    return Signal("surface_area", "Surface area", s["weight"], _clamp(max(file_risk, area_risk)), measured, notes,
+                  why=why)
 
 
 def path_pct(settings: dict, name: str) -> float | None:
@@ -186,22 +200,31 @@ def critical_signal(cfg: dict, files: list[dict], protected_paths: list[str]) ->
     s = cfg["signals"]["critical_files"]
     risk, top = _path_score(s, files)
     notes = []
+    protected = False
     if cfg["overrides"].get("protect_config"):
         touched = [f["filename"] for f in files if any(n in protected_paths for n in file_names(f))]
         if touched:
-            risk, top = 1.0, touched
+            risk, top, protected = 1.0, touched, True
             notes.append("changes the PR Risk Index config or workflow")
     if top and risk > 0:
         notes.append(_list_files(top))
     measured = f"{round(risk * 100)}% file" if risk > 0 else "none"
-    return Signal("critical_files", "Critical files", s["weight"], risk, measured, notes)
+    if protected:
+        why = f"changes the PR Risk Index config or workflow: {_list_files(top)}"
+    elif risk > 0:
+        why = f"{_list_files(top)} ({round(risk * 100)}%)"
+    else:
+        why = "none"
+    return Signal("critical_files", "Critical files", s["weight"], risk, measured, notes, why=why)
 
 
 def blast_signal(cfg: dict, files: list[dict]) -> Signal:
     s = cfg["signals"]["deploy_blast_radius"]
     risk, top = _path_score(s, files)
     notes = [", ".join(f"`{t}`" for t in top[:3])] if top and risk > 0 else []
-    return Signal("deploy_blast_radius", "Deploy blast radius", s["weight"], risk, f"{round(risk * 100)}%", notes)
+    why = f"{_list_files(top)} ({round(risk * 100)}%)" if top and risk > 0 else "nothing that deploys"
+    return Signal("deploy_blast_radius", "Deploy blast radius", s["weight"], risk, f"{round(risk * 100)}%", notes,
+                  why=why)
 
 
 # ------------------------------------------------ which tests count
@@ -264,7 +287,8 @@ def validation_signal(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: 
     code, covered, tests = code_with_tests(cfg, files)
     notes = []
     if not code:
-        return Signal("validation", "Validation", s["weight"], 0.0, "no code changed", ["docs/tests only"])
+        return Signal("validation", "Validation", s["weight"], 0.0, "no code changed", ["docs/tests only"],
+                      why="no code changed")
     pct = s.get("baseline", 50)
     share = 1.0 if assume_tests else len(covered) / len(code)
     pct += s.get("tests_changed_with_code", 0) * share
@@ -285,7 +309,8 @@ def validation_signal(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: 
     else:
         notes.append("no AI review yet")
     measured = f"{len(tests)} test file(s)"
-    return Signal("validation", "Validation", s["weight"], _clamp(pct / 100), measured, notes)
+    why = ", ".join(notes).replace("AI review thread(s)", "AI review comment(s)")
+    return Signal("validation", "Validation", s["weight"], _clamp(pct / 100), measured, notes, why=why)
 
 
 # ---------------------------------------------------------------- reviews
@@ -541,7 +566,7 @@ def lower_score_tips(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: i
     if risky and any(f in code for f in rest):
         alone = rescore(risky)
         add(f"Move {_list_files([f['filename'] for f in risky])} into their own PR (that PR would score "
-            f"{alone:.2f}, {tier_for(cfg, risky, alone)[0]['name']})", rescore(rest), rest)
+            f"{math.ceil(round(alone, 2))}, {tier_for(cfg, risky, alone)[0]['name']})", rescore(rest), rest)
 
     docs = [f for f in files if f not in risky and f not in code
             and not matches(f["filename"], v.get("test_paths"))]

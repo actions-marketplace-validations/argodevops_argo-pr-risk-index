@@ -23,6 +23,7 @@ class FakeGitHub:
         self.label_calls = []
         self.auto_merge_calls = []
         self.config_refs = []
+        self.ensured_labels = []
         self.configs = configs           # path -> text; overrides `config` when given
         self.review_batches = list(review_batches or [])   # successive reviews() answers
         self._permissions = permissions or {}
@@ -60,6 +61,9 @@ class FakeGitHub:
 
     def upsert_comment(self, number, marker, body):
         self.comments.append(body)
+
+    def ensure_label(self, name, color, description):
+        self.ensured_labels.append((name, color))
 
     def set_risk_label(self, number, current, wanted, all_labels):
         self.label_calls.append((current, wanted))
@@ -179,7 +183,7 @@ def test_workflow_change_is_critical(env):
 def test_tier_table_shows_capped_approvals(env):
     gh = FakeGitHub(config="version: 1\napprovals: {max_required: 1}\n")
     run(env, gh, None)
-    assert "| 100 (high) | 1 |" in gh.comments[0]
+    assert "| 100 | 🔴 high | 1 approval | no |" in gh.comments[0]
 
 
 def test_comment_lists_tips(env):
@@ -248,7 +252,7 @@ def test_recent_auto_merged_prs_by_the_author_count(env):
                               2: [{"filename": "src/c.py", "additions": 900, "deletions": 0}]})
     run(env, gh, None, now=datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc))
     assert gh.searches == [("alice", "2026-12-11T12:00:00Z")]
-    assert "40 lines + 200 recent" in gh.comments[0]
+    assert "plus 200 from 1 low-risk PR(s) by the same author merged in the last 24h" in gh.comments[0]
 
 
 def test_recent_window_can_be_switched_off(env):
@@ -375,11 +379,11 @@ def test_waits_when_a_clean_review_would_bring_it_into_the_low_tier(env):
     cfg = ENFORCE + "ai_review: {wait_minutes: 1}\nsignals:\n  deploy_blast_radius: {default: 70}\n"
     before = FakeGitHub(config=cfg.replace("wait_minutes: 1", "wait_minutes: 0"), files=LOW)
     run(env, before, None)
-    assert "· medium" in before.comments[0]
+    assert "Risk: medium" in before.comments[0]
     gh = FakeGitHub(config=cfg, files=LOW, review_batches=[[], [COPILOT_HEAD]])
     waits = []
     assert run(env, gh, None, sleep=waits.append) == 0
-    assert waits == [15] and "· low" in gh.comments[0]
+    assert waits == [15] and "Risk: low" in gh.comments[0]
 
 
 def test_does_not_wait_when_open_ai_threads_keep_it_out_of_the_low_tier(env):

@@ -1,84 +1,157 @@
-"""Render a scoring Result as the PR comment and step summary."""
+"""Render a scoring Result as the PR comment and step summary.
+
+Layout, most useful first: the verdict (tier colour, score, what happens next), a checklist of
+what this tier needs, the score breakdown sorted by points, ways to lower it (only for tiers that
+need a person), then the tiers and config folded away.
+"""
 
 from __future__ import annotations
 
-from .scoring import Result
+import math
+
+from .scoring import Result, Signal
 
 MARKER = "<!-- pr-risk-index -->"
+DOCS = "https://github.com/argodevops/argo-pr-risk-index#how-it-works"
+
+SIGNALS = {   # name -> (emoji, what a reader calls it)
+    "size": ("📏", "Size"),
+    "surface_area": ("🗂️", "Spread"),
+    "critical_files": ("🔒", "Critical files"),
+    "deploy_blast_radius": ("🚀", "Deploys"),
+    "validation": ("🧪", "Tests & review"),
+}
+GREEN, AMBER, RED = ("🟢", "2da44e"), ("🟡", "fbca04"), ("🔴", "d73a4a")
 
 
-def bar(score: float, width: int = 20) -> str:
-    filled = round(score / 100 * width)
-    return "█" * filled + "░" * (width - filled)
+def tier_style(cfg: dict, tier: dict) -> tuple[str, str]:
+    """(emoji, label colour) for a tier: green if it auto-merges, red for the top tier, amber between."""
+    tiers = cfg["tiers"]
+    if tier.get("auto_merge"):
+        return GREEN
+    if len(tiers) > 1 and tier["name"] == tiers[-1]["name"]:
+        return RED
+    return AMBER
 
 
-def status_line(r: Result) -> str:
-    if r.satisfied:
-        if r.auto_merge_eligible:
-            return "✅ Requirements met; auto-merge is on once all checks pass."
-        return f"✅ Requirements met. Auto-merge: {r.auto_merge_reason}."
-    return "⏳ " + "; ".join(r.blockers) + "."
+def whole(score: float) -> int:
+    """The score as a whole number, rounded up: tier limits are whole numbers, so this never shows
+    a score inside a lower tier's range (15.2 is medium, and shows as 16, not 15)."""
+    return math.ceil(round(score, 2))
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _names(logins: list[str]) -> str:
+    return ", ".join(f"@{l}" for l in logins)
+
+
+def _ai_detail(r: Result) -> str:
+    if r.ai_threads_unknown and r.ai_reviewer:
+        return "couldn't read its comments, so the review doesn't count"
+    if r.ai_reviewed and r.ai_open_threads:
+        return f"reviewed the latest commit, {_plural(r.ai_open_threads, 'open comment')} to resolve"
+    if r.ai_reviewed:
+        return "reviewed the latest commit, no open comments"
+    if r.ai_reviewer:
+        return "reviewed an earlier commit; waiting for it to review the latest"
+    return "waiting for it"
+
+
+def checklist(r: Result) -> list[tuple[str, str, str]]:
+    """(status, requirement, detail) rows for what this tier needs before it can merge."""
+    rows = []
+    needed, have = r.approvals_needed, len(r.approvers)
+    if r.ai_requirement:
+        clean = r.ai_reviewed and not r.ai_open_threads
+        detail = _ai_detail(r)
+        if r.approvers and not clean:
+            detail = f"not needed: approved by {_names(r.approvers)}"
+        rows.append(("✅" if clean or r.approvers else "⏳", "AI review of the latest commit (or 1 approval)", detail))
+    if needed:
+        detail = f"{have} of {needed}" + (f": {_names(r.approvers)}" if r.approvers else "")
+        rows.append(("✅" if have >= needed else "⏳",
+                     "Human approval" if needed == 1 else f"{needed} human approvals", detail))
+    elif not r.ai_requirement:
+        rows.append(("✅", "Human approval", "not needed"))
+    if r.changes_requested_by:
+        rows.append(("❌", "No outstanding change requests", f"requested by {_names(r.changes_requested_by)}"))
+    return rows
+
+
+def verdict(r: Result) -> str:
+    """One bold line: what happens next."""
+    if not r.satisfied:
+        missing = r.approvals_needed - len(r.approvers)
+        if r.changes_requested_by:
+            return f"**Changes requested** by {_names(r.changes_requested_by)}."
+        if missing > 0:
+            return f"**Needs {_plural(missing, 'more approval')}** from someone with write access."
+        if r.ai_reviewed and r.ai_open_threads:
+            return f"**Resolve {_plural(r.ai_open_threads, 'open AI review comment')}**, or get one approval."
+        return "**Waiting for the AI review** of the latest commit, or one approval."
+    if r.auto_merge_eligible:
+        return "**Auto-merge is on.** It merges when all checks pass."
+    reason = r.auto_merge_reason
+    if reason == "draft PR":
+        return "**Ready, but a draft.** Mark it ready for review to auto-merge."
+    if reason.startswith("advisory mode"):
+        if r.tier.get("auto_merge"):
+            return "**Requirements met.** In enforce mode this would auto-merge."
+        return "**Requirements met.**"
+    if reason.endswith("is never auto-merged"):
+        return f"**Ready to merge.** {reason[0].upper()}{reason[1:]}."
+    return "**Ready to merge.** This tier needs a person to merge it."
+
+
+def _signal_row(s: Signal) -> str:
+    emoji, name = SIGNALS.get(s.name, ("", s.label))
+    return f"| {emoji} | {name} | {s.points:.1f} | {s.why or '; '.join(s.notes) or s.measured} |"
 
 
 def render(r: Result, cfg: dict, config_source: str) -> str:
-    total = sum(s.weight for s in r.signals) or 1
-    lines = [
-        MARKER,
-        f"### PR Risk Index: {r.score:.2f} / 100 · {r.tier['name']}",
-        "",
-        f"`{bar(r.score)}`",
-        "",
-        "| Signal | Weight | Measured | Risk | Points | Why |",
-        "| --- | ---: | --- | ---: | ---: | --- |",
-    ]
-    for s in r.signals:
-        lines.append(f"| {s.label} | {s.weight / total:.2f} | {s.measured} | {round(s.risk * 100)}% "
-                     f"| {s.points:.2f} | {'; '.join(s.notes)} |")
-    lines.append(f"| **Total** | | | | **{r.score:.2f}** | |")
-    lines.append("")
-
-    approvals = f"{len(r.approvers)} of {r.approvals_needed}"
-    if r.approvers:
-        approvals += " (" + ", ".join(r.approvers) + ")"
-    if r.ai_threads_unknown and r.ai_reviewer:
-        ai = f"{r.ai_reviewer} reviewed, but its threads couldn't be read, so the review isn't counted"
-    elif r.ai_reviewed:
-        ai = f"{r.ai_reviewer} reviewed the latest commit, {r.ai_open_threads} open thread(s)"
-    elif r.ai_reviewer:
-        ai = f"{r.ai_reviewer} reviewed an earlier commit; waiting for it to review the latest"
-    else:
-        ai = "not reviewed yet"
-    tier = f"**Tier:** {r.tier['name']}"
+    emoji, _ = tier_style(cfg, r.tier)
+    tier = r.tier["name"]
+    lines = [MARKER, f"### {emoji} Risk: {tier} · {whole(r.score)}/100"]
     if r.forced_review:
-        tier += " (raised by the review label)"
+        lines.append(f"Raised to {tier} by the `{cfg['overrides'].get('force_review_label')}` label.")
     elif r.raised_by:
-        shown = ", ".join(f"`{n}`" for n in r.raised_by[:3]) + (f" +{len(r.raised_by) - 3} more" if len(r.raised_by) > 3 else "")
-        tier += f" (at least {r.tier['name']} for {shown})"
-    lines += [
-        tier,
-        f"**Human approvals:** {approvals}",
-        f"**AI review:** {ai}" + (" · required for this tier" if r.ai_requirement else ""),
-        "",
-        status_line(r),
-    ]
-    if r.tips:
+        shown = ", ".join(f"`{n}`" for n in r.raised_by[:3]) + (f" +{len(r.raised_by) - 3} more"
+                                                                if len(r.raised_by) > 3 else "")
+        lines.append(f"At least {tier} because it changes {shown}.")
+    lines += [verdict(r), "", f"| | To merge at {tier} risk | |", "| :---: | --- | --- |"]
+    lines += [f"| {status} | {need} | {detail} |" for status, need, detail in checklist(r)]
+
+    lines += ["", "**What makes up the score**", "",
+              "| | Signal | Points | Why |", "| :---: | --- | ---: | --- |"]
+    for s in sorted(r.signals, key=lambda s: s.points, reverse=True):
+        lines.append(_signal_row(s))
+
+    if r.tips and not r.tier.get("auto_merge"):
         lines += ["", "**How to lower this score**", ""]
         for t in r.tips:
-            tier = f"**{t.new_tier}**" if t.new_tier != r.tier["name"] else t.new_tier
-            lines.append(f"- {t.text}: −{t.saving:.2f} → {t.new_score:.2f} ({tier})")
+            new_tier = f"**{t.new_tier}**" if t.new_tier != tier else t.new_tier
+            lines.append(f"- {t.text}: −{t.saving:.1f} → {whole(t.new_score)} ({new_tier})")
+
     if r.mode == "advisory":
         lines += ["", "_Advisory mode: this check always passes and nothing is merged automatically._"]
 
-    lines += ["", "<details><summary>Tiers</summary>", "",
-              "| Score up to | Approvals | AI review | Auto-merge |", "| ---: | ---: | --- | --- |"]
     cap = cfg["approvals"].get("max_required")
+    lines += ["", "<details><summary>PR Risk Index: tiers and config</summary>", "",
+              "| Score up to | Tier | Needs | Auto-merge |", "| ---: | --- | --- | :---: |"]
     for t in cfg["tiers"]:
         needed = t["approvals"] if cap is None else min(t["approvals"], cap)
-        here = " ←" if t is r.tier else ""
-        lines.append(f"| {t['max']} ({t['name']}){here} | {needed} | "
-                     f"{'clean, or 1 approval' if t.get('require_ai_review') else 'no'} | "
-                     f"{'yes' if t.get('auto_merge') else 'no'} |")
-    lines += ["", f"Config: {config_source}", "</details>"]
+        needs = []
+        if t.get("require_ai_review"):
+            needs.append("clean AI review (or 1 approval)")
+        if needed:
+            needs.append(_plural(needed, "approval"))
+        here = " ◀" if t["name"] == tier else ""
+        lines.append(f"| {t['max']} | {tier_style(cfg, t)[0]} {t['name']}{here} | {', '.join(needs) or 'nothing'} "
+                     f"| {'yes' if t.get('auto_merge') else 'no'} |")
+    lines += ["", f"Config: {config_source} · [How the score works]({DOCS})", "</details>"]
     return "\n".join(lines) + "\n"
 
 
@@ -97,6 +170,6 @@ def to_json(r: Result) -> dict:
         "raised_by": r.raised_by,
         "tips": [{"text": t.text, "saving": t.saving, "new_score": t.new_score, "new_tier": t.new_tier}
                  for t in r.tips],
-        "signals": {s.name: {"risk": round(s.risk, 4), "points": s.points, "measured": s.measured}
+        "signals": {s.name: {"risk": round(s.risk, 4), "points": s.points, "measured": s.measured, "why": s.why}
                     for s in r.signals},
     }

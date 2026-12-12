@@ -40,6 +40,7 @@ Two workflows in a consuming repo (`examples/`): the scoring one runs on `pull_r
 - `tests/test_scoring.py` builds plain dicts with small helpers (`f`, `pr`, `review`, `enforce`) and calls `evaluate`/`load_config` directly. Its `evaluate` wrapper supplies reviewer permissions from `PERMS` unless a test passes its own.
 - pytest collects any imported function named `test*`, so don't give helpers in `pr_risk/` names starting with `test`.
 - `tests/test_main.py` drives `main.run` with a `FakeGitHub` that records comments, label calls, auto-merge calls and config refs; add methods there if `run` starts calling new client methods.
+- `tests/test_report.py` covers the PR comment (`report.render`): verdict line first, the tier's checklist, the breakdown sorted by points using each `Signal.why`, tips only for tiers that don't auto-merge. Scores show rounded *up* (`report.whole`) so a score never appears inside a lower tier's range.
 
 ## Constraints
 

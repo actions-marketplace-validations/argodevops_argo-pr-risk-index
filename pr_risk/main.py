@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 from .config import ConfigError, load_config
 from .github import GitHub, GitHubError
-from .report import MARKER, render, to_json
+from .report import MARKER, render, tier_style, to_json
 from .scoring import Recent, ai_review_state, evaluate, human_reviewers
 
 RESCORE_POLL_SECONDS = 10
@@ -115,6 +115,11 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
 
     if env.get("PR_RISK_COMMENT", "true") == "true":
         client.upsert_comment(number, MARKER, body)
+    try:
+        client.ensure_label(result.tier["label"], tier_style(cfg, result.tier)[1],
+                            f"PR Risk Index: {result.tier['name']} risk")
+    except GitHubError as exc:
+        log(f"::warning::Could not set the colour of the {result.tier['label']} label: {exc}")
     current = [l["name"] for l in pr.get("labels") or []]
     client.set_risk_label(number, current, result.tier["label"], [t["label"] for t in cfg["tiers"]])
 
