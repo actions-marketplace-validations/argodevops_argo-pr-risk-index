@@ -24,6 +24,17 @@ Each is scored 0–100% and weighted; the weighted total is the score.
 
 Weights are relative, so they don't have to add up to 1.
 
+### How to lower the score
+
+The comment ends with up to three suggestions, biggest saving first, each worked out by
+re-scoring the PR with that change made. The suggestions it can give:
+
+- **Split out the riskiest files:** the files setting the critical (or blast radius) score go in their own PR, and the comment shows what both PRs would score.
+- **Split out docs and non-code files:** they move to their own PR.
+- **Add tests alongside the code.**
+- **Get a clean AI review, or resolve its open threads:** this assumes the best case, a clean review with no open threads.
+- **Keep the PR under `low_lines`.**
+
 ## Tiers
 
 The first tier whose `max` is at or above the score applies:

@@ -51,6 +51,11 @@ def render(r: Result, cfg: dict, config_source: str) -> str:
         "",
         status_line(r),
     ]
+    if r.tips:
+        lines += ["", "**How to lower this score**", ""]
+        for t in r.tips:
+            tier = f"**{t.new_tier}**" if t.new_tier != r.tier["name"] else t.new_tier
+            lines.append(f"- {t.text}: −{t.saving:.2f} → {t.new_score:.2f} ({tier})")
     if r.mode == "advisory":
         lines += ["", "_Advisory mode: this check always passes and nothing is merged automatically._"]
 
@@ -79,6 +84,8 @@ def to_json(r: Result) -> dict:
         "ai_reviewed": r.ai_reviewed,
         "ai_open_threads": r.ai_open_threads,
         "blockers": r.blockers,
+        "tips": [{"text": t.text, "saving": t.saving, "new_score": t.new_score, "new_tier": t.new_tier}
+                 for t in r.tips],
         "signals": {s.name: {"risk": round(s.risk, 4), "points": s.points, "measured": s.measured}
                     for s in r.signals},
     }

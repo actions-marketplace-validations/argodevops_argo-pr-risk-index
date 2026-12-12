@@ -138,3 +138,10 @@ def test_tier_table_shows_capped_approvals(env):
     gh = FakeGitHub(config="version: 1\napprovals: {max_required: 1}\n")
     run(env, gh, None)
     assert "| 100 (high) | 1 |" in gh.comments[0]
+
+
+def test_comment_lists_tips(env):
+    gh = FakeGitHub(files=[{"filename": "src/a.py", "additions": 300, "deletions": 0}])
+    run(env, gh, None)
+    assert "How to lower this score" in gh.comments[0]
+    assert "Add or update tests alongside the code" in gh.comments[0]

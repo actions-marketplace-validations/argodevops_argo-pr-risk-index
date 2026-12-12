@@ -241,3 +241,41 @@ def test_first_matching_pattern_wins_so_tests_can_be_exempt():
     # broad pattern listed first shadows the specific one
     shadowed = load_config('version: 1\nsignals:\n  deploy_blast_radius:\n    paths: {"app/**": 70, "app/tests/**": 0}\n')
     assert evaluate(shadowed, pr(), [f("app/tests/test_x.py")], [], []).signals[3].risk == 0.7
+
+
+# ---------------------------------------------------------------- tips
+
+def tip_texts(r):
+    return [t.text for t in r.tips]
+
+
+def test_tips_suggest_splitting_out_the_critical_file():
+    cfg = load_config('version: 1\nsignals:\n  critical_files:\n    paths: {"auth/**": 100}\n')
+    r = evaluate(cfg, pr(), [f("auth/login.py", 30), f("ui/page.py", 30), f("tests/test_ui.py", 10)], [COPILOT], [])
+    split = next(t for t in r.tips if t.text.startswith("Move `auth/login.py`"))
+    assert split.new_score < r.score and "their own PR" in split.text
+    assert r.tips == sorted(r.tips, key=lambda t: t.saving, reverse=True)
+
+
+def test_tips_for_missing_tests_and_ai_review():
+    r = evaluate(load_config(None), pr(), [f("src/a.py", 200)], [], [])
+    texts = tip_texts(r)
+    assert "Add or update tests alongside the code" in texts
+    assert any(t.startswith("Get a clean AI review") for t in texts)
+    for t in r.tips:
+        assert abs(r.score - t.saving - t.new_score) < 0.02
+
+
+def test_tips_for_open_ai_threads():
+    threads = [{"author": "copilot-pull-request-reviewer", "is_resolved": False, "is_outdated": False}] * 2
+    r = evaluate(load_config(None), pr(), [f("src/a.py", 200), f("tests/test_a.py")], [COPILOT], threads)
+    assert any(t.startswith("Resolve the 2 open AI review thread") for t in tip_texts(r))
+
+
+def test_tips_suggest_splitting_out_docs():
+    r = evaluate(load_config(None), pr(), [f("src/a.py", 20), f("README.md", 400), f("docs/x.md", 400)], [COPILOT], [])
+    assert any("docs/non-code" in t for t in tip_texts(r))
+
+
+def test_no_tips_for_a_trivial_pr():
+    assert evaluate(load_config(None), pr(), [f("README.md", 3)], [], []).tips == []

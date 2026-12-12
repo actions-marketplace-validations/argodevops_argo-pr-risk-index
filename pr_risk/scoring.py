@@ -78,6 +78,7 @@ class Result:
     auto_merge_reason: str
     mode: str
     forced_review: bool
+    tips: list = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- signals
@@ -167,7 +168,8 @@ def blast_signal(cfg: dict, files: list[dict]) -> Signal:
     return Signal("deploy_blast_radius", "Deploy blast radius", s["weight"], risk, f"{round(risk * 100)}%", notes)
 
 
-def validation_signal(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: int) -> Signal:
+def validation_signal(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: int,
+                      assume_tests: bool = False) -> Signal:
     s = cfg["signals"]["validation"]
     tests = [f for f in files if matches(f["filename"], s.get("test_paths"))]
     code = [f for f in files
@@ -177,7 +179,7 @@ def validation_signal(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: 
     if not code:
         return Signal("validation", "Validation", s["weight"], 0.0, "no code changed", ["docs/tests only"])
     pct = s.get("baseline", 50)
-    if tests:
+    if tests or assume_tests:
         pct += s.get("tests_changed_with_code", 0)
         notes.append(f"tests changed ({len(tests)} file(s))")
     else:
@@ -246,20 +248,27 @@ def pick_tier(cfg: dict, score: float) -> dict:
     return cfg["tiers"][-1]
 
 
-def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], threads: list[dict],
-             protected_paths: list[str] | None = None) -> Result:
-    ai_reviewed, ai_reviewer, ai_open = ai_review_state(cfg, reviews, threads)
+def score_signals(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: int,
+                  protected_paths: list[str] | None = None, assume_tests: bool = False):
+    """The five signals and the 0-100 score for a set of files and AI-review state."""
     signals = [
         size_signal(cfg, files),
         surface_signal(cfg, files),
         critical_signal(cfg, files, protected_paths or []),
         blast_signal(cfg, files),
-        validation_signal(cfg, files, ai_reviewed, ai_open),
+        validation_signal(cfg, files, ai_reviewed, ai_open, assume_tests),
     ]
     total_weight = sum(s.weight for s in signals)
     for s in signals:
         s.points = round(100 * s.weight * s.risk / total_weight, 2)
     score = round(min(100.0, sum(100 * s.weight * s.risk / total_weight for s in signals)), 2)
+    return signals, score
+
+
+def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], threads: list[dict],
+             protected_paths: list[str] | None = None) -> Result:
+    ai_reviewed, ai_reviewer, ai_open = ai_review_state(cfg, reviews, threads)
+    signals, score = score_signals(cfg, files, ai_reviewed, ai_open, protected_paths)
 
     tier = pick_tier(cfg, score)
     labels = {l.get("name") for l in pr.get("labels") or []}
@@ -302,4 +311,81 @@ def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], thread
                   changes_requested_by=blocking, ai_reviewed=ai_reviewed, ai_reviewer=ai_reviewer,
                   ai_open_threads=ai_open, ai_requirement=ai_requirement, blockers=blockers,
                   satisfied=satisfied, auto_merge_eligible=eligible, auto_merge_reason=reason,
-                  mode=cfg["mode"], forced_review=forced)
+                  mode=cfg["mode"], forced_review=forced,
+                  tips=lower_score_tips(cfg, files, ai_reviewed, ai_open, protected_paths or [], score))
+
+
+# ---------------------------------------------------------------- tips
+
+@dataclass
+class Tip:
+    text: str
+    new_score: float
+    saving: float
+    new_tier: str
+
+
+def _risky_files(cfg: dict, files: list[dict], protected_paths: list[str]) -> list[dict]:
+    """Files that set the critical score (or, if none, the blast radius score)."""
+    for name in ("critical_files", "deploy_blast_radius"):
+        settings = cfg["signals"][name]
+        risk, top = _path_score(settings, files)
+        if name == "critical_files" and cfg["overrides"].get("protect_config"):
+            prot = [f["filename"] for f in files if any(n in protected_paths for n in file_names(f))]
+            if prot:
+                risk, top = 1.0, prot
+        if risk > 0 and top:
+            return [f for f in files if f["filename"] in top]
+    return []
+
+
+def lower_score_tips(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: int,
+                     protected_paths: list[str], score: float, limit: int = 3,
+                     min_saving: float = 1.0) -> list[Tip]:
+    """What would lower this PR's score most, each worked out by re-scoring."""
+    tips: list[Tip] = []
+
+    def add(text: str, new_score: float) -> None:
+        saving = round(score - new_score, 2)
+        if saving >= min_saving:
+            tips.append(Tip(text, new_score, saving, pick_tier(cfg, new_score)["name"]))
+
+    v = cfg["signals"]["validation"]
+    code = [f for f in files if not matches(f["filename"], v.get("test_paths"))
+            and not matches(f["filename"], v.get("non_code_paths"))]
+    has_tests = any(matches(f["filename"], v.get("test_paths")) for f in files)
+    if code and not has_tests:
+        add("Add or update tests alongside the code",
+            score_signals(cfg, files, ai_reviewed, ai_open, protected_paths, assume_tests=True)[1])
+
+    if ai_open:
+        add(f"Resolve the {ai_open} open AI review thread(s)",
+            score_signals(cfg, files, True, 0, protected_paths)[1])
+    elif not ai_reviewed:
+        add("Get a clean AI review (e.g. request Copilot as a reviewer)",
+            score_signals(cfg, files, True, 0, protected_paths)[1])
+
+    risky = _risky_files(cfg, files, protected_paths)
+    rest = [f for f in files if f not in risky]
+    if risky and rest:
+        rest_score = score_signals(cfg, rest, ai_reviewed, ai_open, protected_paths)[1]
+        alone = score_signals(cfg, risky, ai_reviewed, ai_open, protected_paths)[1]
+        names = ", ".join(f"`{f['filename']}`" for f in risky[:3]) + (f" +{len(risky) - 3} more" if len(risky) > 3 else "")
+        add(f"Move {names} into their own PR (that PR would score {alone:.2f}, "
+            f"{pick_tier(cfg, alone)['name']})", rest_score)
+
+    docs = [f for f in files if f not in risky and f not in code
+            and not matches(f["filename"], v.get("test_paths"))]
+    if docs and len(docs) < len(files):
+        remaining = [f for f in files if f not in docs]
+        add(f"Move the {len(docs)} docs/non-code file(s) into their own PR",
+            score_signals(cfg, remaining, ai_reviewed, ai_open, protected_paths)[1])
+
+    size = cfg["signals"]["size"]
+    signals, _ = score_signals(cfg, files, ai_reviewed, ai_open, protected_paths)
+    if signals[0].risk > 0:
+        add(f"Keep it under {size['low_lines']} lines changed (now {signals[0].measured})",
+            round(score - signals[0].points, 2))
+
+    tips.sort(key=lambda t: t.saving, reverse=True)
+    return tips[:limit]
