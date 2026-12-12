@@ -87,6 +87,12 @@ class GitHub:
             raise
         return data.get("permission") or "none"
 
+    def required_approvals(self, branch: str) -> int:
+        """The most approving reviews any ruleset on this branch requires (0 if none)."""
+        rules = self.rest("GET", f"repos/{self.repo}/rules/branches/{urllib.parse.quote(branch, safe='')}") or []
+        return max((r.get("parameters", {}).get("required_approving_review_count") or 0
+                    for r in rules if r.get("type") == "pull_request"), default=0)
+
     def viewer_login(self) -> str:
         return self.graphql("query { viewer { login } }", {})["viewer"]["login"]
 

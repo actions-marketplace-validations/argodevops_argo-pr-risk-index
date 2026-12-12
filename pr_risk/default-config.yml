@@ -91,6 +91,9 @@ ai_review:
   # low-risk PR isn't re-scored after Copilot reviews until someone re-runs the check.
   # Waiting uses runner minutes (Copilot usually takes 1-3 min). At most 30.
   wait_minutes: 0
+  # true: for tiers that need an AI review, the AI reviewer must *approve* the latest commit.
+  # A comment-only review (e.g. Copilot's "needs a closer look") then means a person must approve.
+  require_approval: false
 
 approvals:
   required_permission: write  # write or admin: the reviewer's permission on the repo, checked via the API

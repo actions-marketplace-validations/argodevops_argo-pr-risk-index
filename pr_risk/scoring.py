@@ -101,6 +101,10 @@ class Result:
     forced_review: bool
     raised_by: list[str] = field(default_factory=list)   # files whose min_tier raised the tier
     ai_threads_unknown: bool = False
+    ai_held_back: bool = False        # the AI reviewed the latest commit but didn't approve (require_approval)
+    github_approvals_required: int = 0   # approvals the branch's rulesets require, Copilot's counting
+    github_approvals: int = 0            # approvals GitHub would count now
+    ai_approved: bool = False            # the AI reviewer's latest review is an approval
     tips: list = field(default_factory=list)
 
 
@@ -137,7 +141,7 @@ def size_signal(cfg: dict, files: list[dict], recent: Recent | None = None) -> S
     if dels and dw != 1:
         notes.append(f"+{adds} −{dels}, deletions count {dw:.0%}")
     measured = f"{round(lines)} lines"
-    why = f"{round(lines)} lines changed"
+    why = f"{round(lines)} line{'' if round(lines) == 1 else 's'} changed"
     if dels and dw != 1:
         why += f" (+{adds} −{dels}; deleted lines count {dw:.0%})"
     if ignored:
@@ -165,7 +169,7 @@ def surface_signal(cfg: dict, files: list[dict]) -> Signal:
         measured += f", {len(touched)} area(s)"
     notes = [f"areas: {', '.join(touched)}"] if len(touched) > 1 else []
     why = f"{n} file{'s' if n != 1 else ''}"
-    if areas:
+    if touched:
         why += f" in {len(touched)} area{'s' if len(touched) != 1 else ''}"
         if len(touched) > 1:
             why += f" ({', '.join(touched)})"
@@ -322,28 +326,50 @@ def normalise_login(login: str | None) -> str:
     return (login or "").lower().removesuffix("[bot]")
 
 
+def _ai_names(cfg: dict) -> set[str]:
+    return {normalise_login(r) for r in cfg["ai_review"].get("reviewers") or []}
+
+
+def _ai_reviews(cfg: dict, reviews: list[dict]) -> list[dict]:
+    names = _ai_names(cfg)
+    return sorted((r for r in reviews if normalise_login((r.get("user") or {}).get("login")) in names),
+                  key=lambda r: r.get("submitted_at") or "")
+
+
+def ai_reviews_of_head(cfg: dict, pr: dict, reviews: list[dict]) -> list[dict]:
+    """The AI reviewer's reviews of the PR's latest commit, oldest first."""
+    head = (pr.get("head") or {}).get("sha")
+    return [r for r in _ai_reviews(cfg, reviews) if r.get("commit_id") == head]
+
+
+def ai_approved(cfg: dict, reviews: list[dict]) -> bool:
+    """Whether the AI reviewer's latest review is an approval (GitHub counts it as one)."""
+    ai = _ai_reviews(cfg, reviews)
+    return bool(ai) and ai[-1].get("state") == "APPROVED"
+
+
 def ai_review_state(cfg: dict, pr: dict, reviews: list[dict],
-                    threads: list[dict] | None) -> tuple[bool, str | None, int]:
-    """(reviewed, reviewer, open threads).
+                    threads: list[dict] | None) -> tuple[bool, str | None, int, bool]:
+    """(reviewed, reviewer, open threads, held back).
 
     reviewed: an AI reviewer has reviewed the PR's latest commit, so code pushed after its
-    review is never treated as reviewed. reviewer: the AI reviewer's login, if it reviewed any
-    commit. Unreadable threads (None) never count as a review.
+    review is never treated as reviewed; with `ai_review.require_approval`, its latest review
+    of that commit must also be an approval. reviewer: the AI reviewer's login, if it reviewed
+    any commit. held back: it reviewed the latest commit but didn't approve, and approval is
+    required. Unreadable threads (None) never count as a review.
     """
-    names = {normalise_login(r) for r in cfg["ai_review"].get("reviewers") or []}
-    head = (pr.get("head") or {}).get("sha")
-    reviewer, latest = None, False
-    for r in reviews:
-        login = (r.get("user") or {}).get("login")
-        if normalise_login(login) in names:
-            reviewer = login
-            latest = latest or r.get("commit_id") == head
+    ai = _ai_reviews(cfg, reviews)
+    reviewer = (ai[-1].get("user") or {}).get("login") if ai else None
+    head = ai_reviews_of_head(cfg, pr, reviews)
+    reviewed = bool(head)
+    held_back = (reviewed and bool(cfg["ai_review"].get("require_approval"))
+                 and head[-1].get("state") != "APPROVED")
     if threads is None:
-        return False, reviewer, 0
+        return False, reviewer, 0, False
     open_threads = sum(1 for t in threads
-                       if normalise_login(t.get("author")) in names
+                       if normalise_login(t.get("author")) in _ai_names(cfg)
                        and not t.get("is_resolved") and not t.get("is_outdated"))
-    return latest, reviewer, open_threads
+    return reviewed and not held_back, reviewer, open_threads, held_back
 
 
 def human_reviewers(cfg: dict, pr: dict, reviews: list[dict]) -> list[str]:
@@ -444,14 +470,16 @@ def score_signals(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: int,
 
 def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], threads: list[dict] | None,
              protected_paths: list[str] | None = None, permissions: dict[str, str] | None = None,
-             recent: Recent | None = None) -> Result:
+             recent: Recent | None = None, github_approvals_required: int = 0) -> Result:
     """Score and judge a PR.
 
     threads: the PR's review threads, or None when they couldn't be read.
     permissions: repo permission (admin/write/read/none) of each login in human_reviewers().
     recent: the author's recently auto-merged PRs, counted towards size.
+    github_approvals_required: approvals the base branch's rulesets require. GitHub enforces
+    these itself; they're reported, and don't change whether this check passes.
     """
-    ai_reviewed, ai_reviewer, ai_open = ai_review_state(cfg, pr, reviews, threads)
+    ai_reviewed, ai_reviewer, ai_open, ai_held_back = ai_review_state(cfg, pr, reviews, threads)
     signals, score = score_signals(cfg, files, ai_reviewed, ai_open, protected_paths, recent=recent)
 
     tier, raised_by = tier_for(cfg, files, score)
@@ -474,7 +502,9 @@ def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], thread
         blockers.append("changes requested by " + ", ".join(blocking))
     ai_requirement = bool(tier.get("require_ai_review"))
     if ai_requirement and not approvers:   # a clean AI review of the latest commit, or one approval
-        if not ai_reviewed:
+        if ai_held_back:
+            blockers.append("the AI reviewer didn't approve the latest commit (or one human approval)")
+        elif not ai_reviewed:
             blockers.append("waiting for the AI review of the latest commit (or one human approval)")
         elif ai_open:
             blockers.append(f"{ai_open} open AI review thread(s) to resolve (or one human approval)")
@@ -499,7 +529,10 @@ def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], thread
                   ai_open_threads=ai_open, ai_requirement=ai_requirement, blockers=blockers,
                   satisfied=satisfied, auto_merge_eligible=eligible, auto_merge_reason=reason,
                   mode=cfg["mode"], forced_review=forced, raised_by=raised_by,
-                  ai_threads_unknown=threads is None,
+                  ai_threads_unknown=threads is None, ai_held_back=ai_held_back,
+                  github_approvals_required=github_approvals_required,
+                  github_approvals=len(approvers) + (1 if ai_approved(cfg, reviews) else 0),
+                  ai_approved=ai_approved(cfg, reviews),
                   tips=lower_score_tips(cfg, files, ai_reviewed, ai_open, protected_paths or [], score,
                                         recent=recent))
 

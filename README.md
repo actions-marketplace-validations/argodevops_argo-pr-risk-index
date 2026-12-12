@@ -50,6 +50,11 @@ push ──► Copilot reviews the latest commit ──► open comments? ──
   person approves them. So with `ai_review.wait_minutes` set (e.g. 10), the run started by the
   push waits for Copilot's review. It only waits when a clean review would put the PR in the low
   tier, and Copilot usually takes 1–3 minutes.
+- **Approve vs comment:** Copilot sometimes leaves a comment-only review instead of approving
+  (e.g. "needs a closer look" when a change depends on settings it can't see). Set
+  `ai_review.require_approval: true` to treat that as "a person must approve" for the low tier.
+  Either way, the comment shows the branch's own required approvals (from its rulesets) as a
+  checklist row, and says when GitHub is still waiting for one before auto-merge can happen.
 - **Reviews by people** re-run the check through the re-score workflow.
 - **Resolved comments:** resolving Copilot's comments without pushing shows up when the check
   is re-run.

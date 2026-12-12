@@ -51,6 +51,8 @@ def _names(logins: list[str]) -> str:
 def _ai_detail(r: Result) -> str:
     if r.ai_threads_unknown and r.ai_reviewer:
         return "couldn't read its comments, so the review doesn't count"
+    if r.ai_held_back:
+        return "reviewed the latest commit but didn't approve it"
     if r.ai_reviewed and r.ai_open_threads:
         return f"reviewed the latest commit, {_plural(r.ai_open_threads, 'open comment')} to resolve"
     if r.ai_reviewed:
@@ -76,9 +78,27 @@ def checklist(r: Result) -> list[tuple[str, str, str]]:
                      "Human approval" if needed == 1 else f"{needed} human approvals", detail))
     elif not r.ai_requirement:
         rows.append(("✅", "Human approval", "not needed"))
+    github_missing = _github_missing(r)
+    if r.github_approvals_required > needed:
+        n = r.github_approvals_required
+        if not github_missing:
+            detail = "Copilot approved" if r.ai_approved and not r.approvers else f"{r.github_approvals} of {n}"
+        elif r.ai_reviewer and not r.ai_approved and (r.ai_reviewed or r.ai_held_back):
+            detail = "Copilot reviewed without approving, so a person must approve"
+        else:
+            detail = f"{r.github_approvals} of {n}: Copilot's Approve or a person's"
+        rows.append(("✅" if not github_missing else "⏳",
+                     "GitHub's required approval" if n == 1 else f"GitHub's {n} required approvals", detail))
     if r.changes_requested_by:
         rows.append(("❌", "No outstanding change requests", f"requested by {_names(r.changes_requested_by)}"))
     return rows
+
+
+def _github_missing(r: Result) -> int:
+    """Approvals the branch's own rules still need, beyond what this tier asks for."""
+    if r.github_approvals_required <= r.approvals_needed:
+        return 0
+    return max(0, r.github_approvals_required - r.github_approvals)
 
 
 def verdict(r: Result) -> str:
@@ -91,8 +111,17 @@ def verdict(r: Result) -> str:
             return f"**Needs {_plural(missing, 'more approval')}** from someone with write access."
         if r.ai_reviewed and r.ai_open_threads:
             return f"**Resolve {_plural(r.ai_open_threads, 'open AI review comment')}**, or get one approval."
+        if r.ai_held_back:
+            return "**Copilot didn't approve** the latest commit, so it needs one approval from a person."
         return "**Waiting for the AI review** of the latest commit, or one approval."
+    github_missing = _github_missing(r)
     if r.auto_merge_eligible:
+        if github_missing and r.ai_reviewer and not r.ai_approved:
+            return ("**Auto-merge is on**, but Copilot reviewed without approving, so GitHub needs "
+                    f"{_plural(github_missing, 'approval')} from a person before it merges.")
+        if github_missing:
+            return (f"**Auto-merge is on**, but GitHub still needs {_plural(github_missing, 'approval')} "
+                    "(Copilot's Approve or a person's) before it merges.")
         return "**Auto-merge is on.** It merges when all checks pass."
     reason = r.auto_merge_reason
     if reason == "draft PR":
@@ -121,7 +150,7 @@ def render(r: Result, cfg: dict, config_source: str) -> str:
         shown = ", ".join(f"`{n}`" for n in r.raised_by[:3]) + (f" +{len(r.raised_by) - 3} more"
                                                                 if len(r.raised_by) > 3 else "")
         lines.append(f"At least {tier} because it changes {shown}.")
-    lines += [verdict(r), "", f"| | To merge at {tier} risk | |", "| :---: | --- | --- |"]
+    lines += [verdict(r), "", "| | Needed to merge | |", "| :---: | --- | --- |"]
     lines += [f"| {status} | {need} | {detail} |" for status, need, detail in checklist(r)]
 
     lines += ["", "**What makes up the score**", "",
@@ -168,6 +197,9 @@ def to_json(r: Result) -> dict:
         "ai_open_threads": r.ai_open_threads,
         "blockers": r.blockers,
         "raised_by": r.raised_by,
+        "ai_held_back": r.ai_held_back,
+        "github_approvals_required": r.github_approvals_required,
+        "github_approvals": r.github_approvals,
         "tips": [{"text": t.text, "saving": t.saving, "new_score": t.new_score, "new_tier": t.new_tier}
                  for t in r.tips],
         "signals": {s.name: {"risk": round(s.risk, 4), "points": s.points, "measured": s.measured, "why": s.why}
