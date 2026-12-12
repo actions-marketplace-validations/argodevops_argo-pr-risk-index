@@ -1,5 +1,5 @@
 name: PR Risk Index
-description: Scores a pull request 0-100 from the repo's .github/pr-risk.yml, comments the breakdown, labels it, and gates or auto-merges it by tier.
+description: Scores a pull request 0-100 from the repo's .github/pr-risk.yml.
 
 inputs:
   github-token:
