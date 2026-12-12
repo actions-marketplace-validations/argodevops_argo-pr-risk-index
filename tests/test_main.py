@@ -11,7 +11,7 @@ from pr_risk.report import MARKER
 class FakeGitHub:
     def __init__(self, config=None, files=None, reviews=None, threads=None, labels=(), auto_merge=None,
                  threads_error=False, permissions=None, recent=None, pr_files=None, login="merge-app[bot]",
-                 runs=None, configs=None, review_batches=None):
+                 runs=None, configs=None, review_batches=None, required_approvals=0):
         self.config = config
         self._files = files or [{"filename": "README.md", "additions": 3, "deletions": 0}]
         self._reviews = reviews or []
@@ -24,6 +24,7 @@ class FakeGitHub:
         self.auto_merge_calls = []
         self.config_refs = []
         self.ensured_labels = []
+        self._required_approvals = required_approvals
         self.configs = configs           # path -> text; overrides `config` when given
         self.review_batches = list(review_batches or [])   # successive reviews() answers
         self._permissions = permissions or {}
@@ -37,7 +38,7 @@ class FakeGitHub:
 
     def pull(self, number):
         return {"number": number, "node_id": "PR_1", "user": {"login": "alice"}, "draft": False,
-                "head": {"sha": "head"}, "base": {"sha": "base"}, "auto_merge": self.auto_merge,
+                "head": {"sha": "head"}, "base": {"sha": "base", "ref": "main"}, "auto_merge": self.auto_merge,
                 "labels": [{"name": l} for l in self.labels]}
 
     def file_text(self, path, ref):
@@ -61,6 +62,11 @@ class FakeGitHub:
 
     def upsert_comment(self, number, marker, body):
         self.comments.append(body)
+
+    def required_approvals(self, branch):
+        if isinstance(self._required_approvals, Exception):
+            raise self._required_approvals
+        return self._required_approvals
 
     def ensure_label(self, name, color, description):
         self.ensured_labels.append((name, color))
@@ -392,3 +398,28 @@ def test_does_not_wait_when_open_ai_threads_keep_it_out_of_the_low_tier(env):
     waits = []
     run(env, gh, None, sleep=waits.append)
     assert waits == []
+
+
+# ---------------------------------------------------------------- 1.3.0: GitHub's rule and require_approval
+
+def test_reads_githubs_required_approvals_for_the_base_branch(env):
+    gh = FakeGitHub(config=ENFORCE, required_approvals=1)
+    run(env, gh, None)
+    assert "GitHub's required approval" in gh.comments[0]
+
+
+def test_unreadable_rulesets_are_a_notice(env, capsys):
+    gh = FakeGitHub(config=ENFORCE, required_approvals=GitHubError(403, "no"))
+    assert run(env, gh, None) == 0
+    assert "Could not read the base branch's rulesets" in capsys.readouterr().out
+    assert "GitHub's required approval" not in gh.comments[0]
+
+
+def test_wait_ends_on_a_comment_only_review(env):
+    commented = dict(COPILOT_HEAD, state="COMMENTED")
+    cfg = ENFORCE + "ai_review: {wait_minutes: 5, require_approval: true}\n"
+    gh = FakeGitHub(config=cfg, files=LOW, review_batches=[[], [commented]])
+    waits = []
+    assert run(env, gh, None, sleep=waits.append) == 1     # held back: needs a person
+    assert waits == [15]                                   # stopped waiting as soon as it reviewed
+    assert "Copilot didn't approve" in gh.comments[0]

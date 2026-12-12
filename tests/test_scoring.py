@@ -247,6 +247,7 @@ def test_repo_paths_replace_default_paths():
     ("version: 1\ntiers: [{name: a, max: 50, approvals: 0}, {name: b, max: 40, approvals: 1}]", "ascending"),
     ("version: 1\nauto_merge: {method: yolo}", "auto_merge.method"),
     ("version: 1\nai_review: {wait_minutes: 45}", "wait_minutes"),
+    ("version: 1\nai_review: {require_approval: maybe}", "require_approval"),
     ("- a\n- b", "mapping"),
     ("version: [1", "YAML"),
 ])

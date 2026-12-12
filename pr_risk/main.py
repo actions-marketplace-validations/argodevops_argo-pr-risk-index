@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from .config import ConfigError, load_config
 from .github import GitHub, GitHubError
 from .report import MARKER, render, tier_style, to_json
-from .scoring import Recent, ai_review_state, evaluate, human_reviewers
+from .scoring import Recent, ai_reviews_of_head, evaluate, human_reviewers
 
 RESCORE_POLL_SECONDS = 10
 RESCORE_POLLS = 30
@@ -86,10 +86,15 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
     permissions: dict[str, str] = {}
     look_up_permissions(client, cfg, pr, reviews, permissions)
     recent = recent_auto_merged(client, cfg, pr, now or datetime.now(timezone.utc))
+    try:
+        github_required = client.required_approvals(pr["base"]["ref"])
+    except (GitHubError, KeyError) as exc:
+        log(f"::notice::Could not read the base branch's rulesets, so GitHub's own approval rule isn't shown: {exc}")
+        github_required = 0
 
     # Every default config name is protected: adding pr-risk-instructions.yml would replace pr-risk.yml.
     protected = [p for p in (*candidates, workflow_path) if p]
-    result = evaluate(cfg, pr, files, reviews, threads, protected, permissions, recent)
+    result = evaluate(cfg, pr, files, reviews, threads, protected, permissions, recent, github_required)
 
     wait = cfg["ai_review"].get("wait_minutes") or 0
     if (wait and threads is not None and not result.ai_reviewed and not result.approvers
@@ -98,7 +103,7 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
                  or ai_review_would_decide(cfg, pr, files, reviews, threads, protected, permissions, recent))):
         reviews, threads = wait_for_ai_review(client, cfg, pr, number, wait, sleep)
         look_up_permissions(client, cfg, pr, reviews, permissions)
-        result = evaluate(cfg, pr, files, reviews, threads, protected, permissions, recent)
+        result = evaluate(cfg, pr, files, reviews, threads, protected, permissions, recent, github_required)
     body = render(result, cfg, source)
     summary = to_json(result)
     log(json.dumps(summary, indent=2))
@@ -152,9 +157,9 @@ def ai_review_would_decide(cfg: dict, pr: dict, files: list[dict], reviews: list
     """
     head = (pr.get("head") or {}).get("sha")
     reviewer = (cfg["ai_review"].get("reviewers") or ["copilot-pull-request-reviewer"])[0]
-    clean = {"user": {"login": reviewer, "type": "Bot"}, "state": "COMMENTED", "commit_id": head,
+    clean = {"user": {"login": reviewer, "type": "Bot"}, "state": "APPROVED", "commit_id": head,
              "submitted_at": "9999-12-31T00:00:00Z"}
-    best = evaluate(cfg, pr, files, reviews + [clean], threads, protected, permissions, recent)
+    best = evaluate(cfg, pr, files, reviews + [clean], threads, protected, permissions, recent)  # tier only
     return best.ai_requirement
 
 
@@ -183,7 +188,7 @@ def wait_for_ai_review(client: GitHub, cfg: dict, pr: dict, number: int, minutes
     for _ in range(max(1, round(minutes * 60 / AI_WAIT_POLL_SECONDS))):
         sleep(AI_WAIT_POLL_SECONDS)
         reviews = client.reviews(number)
-        if ai_review_state(cfg, pr, reviews, [])[0]:
+        if ai_reviews_of_head(cfg, pr, reviews):   # approve or comment: either way it has looked
             log("AI review arrived.")
             break
     else:

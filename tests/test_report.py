@@ -144,3 +144,71 @@ def test_ensure_label(existing, expected):
 @pytest.mark.parametrize("score,shown", [(14.7, 15), (15.0, 15), (15.2, 16), (0.0, 0), (99.99, 100), (5.01, 6)])
 def test_whole_score_never_crosses_into_a_lower_tier(score, shown):
     assert whole(score) == shown
+
+
+# ---------------------------------------------------------------- GitHub's own approval rule (1.3.0)
+
+COPILOT_COMMENT = dict(COPILOT, state="COMMENTED")
+
+
+def comment_with_rules(cfg_text, files, reviews=(), threads=(), required=1):
+    cfg = load_config(cfg_text)
+    r = evaluate(cfg, pr(), files, list(reviews), list(threads), [], PERMS, None, required)
+    return render(r, cfg, "defaults"), r
+
+
+def test_none_tier_copilot_commented_without_approving():   # internal-n8n-reporting#110
+    body, r = comment_with_rules(ENFORCE, [f("TASKS.md", 3)], [COPILOT_COMMENT])
+    assert r.tier["name"] == "none" and r.auto_merge_eligible
+    assert ("**Auto-merge is on**, but Copilot reviewed without approving, so GitHub needs 1 approval "
+            "from a person before it merges.") in body
+    assert "| ⏳ | GitHub's required approval | Copilot reviewed without approving, so a person must approve |" in body
+    assert "| | Needed to merge | |" in body and "none risk" not in body
+
+
+def test_none_tier_copilot_approved_meets_githubs_rule():
+    body, r = comment_with_rules(ENFORCE, [f("TASKS.md", 3)], [COPILOT])
+    assert r.github_approvals == 1
+    assert "**Auto-merge is on.** It merges when all checks pass." in body
+    assert "| ✅ | GitHub's required approval | Copilot approved |" in body
+
+
+def test_none_tier_before_any_review():
+    body, _ = comment_with_rules(ENFORCE, [f("TASKS.md", 3)])
+    assert "GitHub still needs 1 approval (Copilot's Approve or a person's)" in body
+    assert "| ⏳ | GitHub's required approval | 0 of 1: Copilot's Approve or a person's |" in body
+
+
+def test_no_github_row_when_the_tier_already_needs_as_many_people():
+    body, _ = comment_with_rules(ENFORCE, MEDIUM)
+    assert "GitHub's required approval" not in body
+
+
+def test_no_github_row_without_rules():
+    body, _ = comment_with_rules(ENFORCE, [f("TASKS.md", 3)], required=0)
+    assert "GitHub's required approval" not in body and "**Auto-merge is on.** It merges" in body
+
+
+def test_require_approval_holds_back_a_comment_only_review():
+    cfg = ENFORCE + "ai_review: {require_approval: true}\n"
+    body, r = comment_with_rules(cfg, LOW, [COPILOT_COMMENT])
+    assert r.ai_held_back and not r.ai_reviewed and not r.satisfied
+    assert "**Copilot didn't approve** the latest commit, so it needs one approval from a person." in body
+    assert "| ⏳ | AI review of the latest commit (or 1 approval) | reviewed the latest commit but didn't approve it |" in body
+    body, r = comment_with_rules(cfg, LOW, [COPILOT])
+    assert r.ai_reviewed and not r.ai_held_back and r.satisfied
+    body, r = comment_with_rules(cfg, LOW, [COPILOT_COMMENT, approval()])
+    assert r.satisfied                                     # a person's approval stands in
+
+
+def test_without_require_approval_a_comment_only_review_still_counts():
+    _, r = comment_with_rules(ENFORCE, LOW, [COPILOT_COMMENT])
+    assert r.ai_reviewed and not r.ai_held_back and r.satisfied
+
+
+def test_signal_reasons_read_naturally():
+    body, _ = comment(ENFORCE, [f("TASKS.md", 1)])
+    assert "1 line changed" in body and "1 lines" not in body
+    cfg = ENFORCE + "signals:\n  surface_area: {areas: [src]}\n"
+    body, _ = comment(cfg, [f("TASKS.md", 1)])
+    assert "| 1 file |" in body and "0 areas" not in body

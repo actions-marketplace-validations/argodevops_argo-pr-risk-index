@@ -3,6 +3,20 @@
 Versions follow [semantic versioning](https://semver.org). Repos pin `@v1` and get every 1.x
 release. See [Releasing](README.md#releasing) for what counts as major, minor and patch.
 
+## 1.3.0
+
+- **GitHub's own approval rule in the comment:** the action reads the base branch's rulesets
+  and, when they require more approvals than the tier does, adds a checklist row for them.
+  Copilot's Approve counts towards that rule. The verdict no longer says only "Auto-merge is
+  on" while GitHub is still waiting for an approval: e.g. "Auto-merge is on, but Copilot
+  reviewed without approving, so GitHub needs 1 approval from a person"
+  (internal-n8n-reporting#110). This is reported only; it doesn't change whether the check
+  passes.
+- **`ai_review.require_approval`** (default `false`): for tiers that need an AI review, the AI
+  reviewer must approve the latest commit. A comment-only review then means a person must
+  approve. Waiting for the AI review (`wait_minutes`) ends on any review, approve or comment.
+- **Wording:** the checklist is headed "Needed to merge" (it read "To merge at none risk"), and signal reasons read naturally ("1 line changed", no "in 0 areas").
+
 ## 1.2.0
 
 - A clearer PR comment:

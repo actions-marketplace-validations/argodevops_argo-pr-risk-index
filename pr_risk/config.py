@@ -129,6 +129,8 @@ def validate(cfg: dict) -> None:
     wait = cfg["ai_review"].get("wait_minutes", 0)
     if not isinstance(wait, (int, float)) or isinstance(wait, bool) or not 0 <= wait <= 30:
         raise ConfigError("ai_review.wait_minutes must be a number of minutes from 0 to 30")
+    if not isinstance(cfg["ai_review"].get("require_approval", False), bool):
+        raise ConfigError("ai_review.require_approval must be true or false")
     if cfg["auto_merge"].get("method") not in ("merge", "squash", "rebase"):
         raise ConfigError("auto_merge.method must be merge, squash or rebase")
     cap = cfg["approvals"].get("max_required")
