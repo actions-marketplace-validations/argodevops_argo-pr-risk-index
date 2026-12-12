@@ -443,3 +443,10 @@ def test_ai_review_of_an_earlier_commit_doesnt_count():
 def test_one_approval_can_stand_in_for_the_ai_review():
     r = evaluate(enforce(), pr(), low_risk_files(), [COPILOT, review("bob", "APPROVED")], [OPEN_THREAD])
     assert r.satisfied
+
+
+def test_no_split_tip_when_only_tests_or_docs_would_be_left():
+    # The deploy blast radius picks the only code file; splitting it from its test and docs is no help.
+    r = evaluate(load_config(None), pr(), [f("src/a.py", 3, 3), f("tests/test_a.py", 47), f("README.md", 5)], [], [])
+    assert not any(t.text.startswith("Move `src/a.py`") for t in r.tips)
+    assert any(t.text.startswith("Get a clean AI review") for t in r.tips)
