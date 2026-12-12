@@ -3,6 +3,14 @@
 Versions follow [semantic versioning](https://semver.org). Repos pin `@v1` and get every 1.x
 release. See [Releasing](README.md#releasing) for what counts as major, minor and patch.
 
+## 1.3.1
+
+- **Fix:** the config is read from the tip of the PR's base branch, not the PR's recorded base
+  commit. That commit stays where the base branch was when the PR was opened or last pushed, so
+  an older PR was judged by an older config, or none (defaults, advisory). On ols#4 a PR opened
+  before the config existed passed in advisory mode with decision records scoring 0. This
+  failed open, so it is a fix for anyone enforcing.
+
 ## 1.3.0
 
 - **GitHub's own approval rule in the comment:** the action reads the base branch's rulesets
