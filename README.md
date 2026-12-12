@@ -1,4 +1,4 @@
-# argo-pr-risk-index
+# Argo PR Risk Index
 
 A GitHub Action that scores each pull request **0–100** for risk, comments the breakdown, and
 labels it `risk:none|low|medium|high`. In `enforce` mode it also decides how many approvals the PR
