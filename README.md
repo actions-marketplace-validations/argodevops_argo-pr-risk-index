@@ -122,7 +122,7 @@ resolving Copilot's threads shows up on the next push or review, or when you re-
 
 ## Adding it to a repo
 
-1. **Grant access to the action:** this repo is private, so in this repo's Settings → Actions → General → Access, choose **"Accessible from repositories in the argodevops organization"**.
+1. **Allow the action:** the repo is public, so any repo can use it. If your organization only allows selected actions, add `argodevops/argo-pr-risk-index@*` to its allowed list.
 2. **Add the workflows:** copy [`examples/workflow.yml`](examples/workflow.yml) to `.github/workflows/pr-risk.yml`, and [`examples/rescore-workflow.yml`](examples/rescore-workflow.yml) to `.github/workflows/pr-risk-rescore.yml`. See [Why two workflows](#why-two-workflows).
 3. **Add the config:** copy [`examples/pr-risk.yml`](examples/pr-risk.yml) to `.github/pr-risk.yml`, then edit the paths and thresholds. Anything you leave out comes from [`pr_risk/default-config.yml`](pr_risk/default-config.yml).
 4. **Run it in advisory mode first:** leave `mode: advisory` for a couple of weeks and compare the scores with your own judgement.
@@ -231,3 +231,5 @@ To release:
 3. The [release workflow](.github/workflows/release.yml) checks the tag is on `main` and the
    changelog has the version, runs the tests, moves `vX` to the new tag and publishes the
    GitHub release with the changelog section as its notes.
+4. To list the release on the GitHub Marketplace, edit it on GitHub and tick **Publish this
+   Action to the GitHub Marketplace** (there's no API for this).
