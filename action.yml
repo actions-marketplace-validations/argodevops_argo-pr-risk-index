@@ -1,4 +1,4 @@
-name: PR Risk Index
+name: pr-risk-index
 description: Scores a pull request 0-100 from the repo's .github/pr-risk.yml.
 
 branding:

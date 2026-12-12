@@ -5,6 +5,7 @@ release. See [Releasing](README.md#releasing) for what counts as major, minor an
 
 ## 1.0.2
 
+- The action is now named `pr-risk-index` (its name on the Marketplace).
 - The "move these files into their own PR" tip is only suggested when the rest of the PR still
   changes code. It used to suggest splitting a PR's only code file away from its own tests.
 
