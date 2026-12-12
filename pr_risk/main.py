@@ -52,10 +52,13 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
     workflow_path = env.get("PR_RISK_WORKFLOW_PATH", "")
 
     pr = client.pull(number)
-    base_sha = pr["base"]["sha"]
+    # The tip of the base branch, not the PR's recorded base commit: that stays where the branch
+    # was when the PR was opened or last pushed, so an older PR would be judged by an older (or
+    # no) config. The base branch is just as safe: a PR can't change it.
+    base = pr["base"].get("ref") or pr["base"]["sha"]
     config_path, text = candidates[0], None
     for path in candidates:
-        text = client.file_text(path, base_sha)
+        text = client.file_text(path, base)
         if text is not None:
             config_path = path
             break

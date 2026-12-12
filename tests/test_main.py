@@ -112,7 +112,7 @@ def env(tmp_path):
 def test_reads_config_from_base_and_comments(env, tmp_path):
     gh = FakeGitHub()
     assert run(env, gh, None) == 0
-    assert gh.config_refs == [(".github/pr-risk-instructions.yml", "base"), (".github/pr-risk.yml", "base")]
+    assert gh.config_refs == [(".github/pr-risk-instructions.yml", "main"), (".github/pr-risk.yml", "main")]
     assert MARKER in gh.comments[0]
     assert "defaults (no config" in gh.comments[0]
     assert gh.label_calls == [([], "risk:none")]
@@ -315,7 +315,7 @@ def test_prefers_pr_risk_instructions(env):
     gh = FakeGitHub(configs={".github/pr-risk-instructions.yml": ENFORCE, ".github/pr-risk.yml": "version: 1\n"},
                     files=MEDIUM)
     assert run(env, gh, None) == 1                       # enforce, from the instructions file
-    assert gh.config_refs == [(".github/pr-risk-instructions.yml", "base")]
+    assert gh.config_refs == [(".github/pr-risk-instructions.yml", "main")]
     assert "`.github/pr-risk-instructions.yml` on the base branch" in gh.comments[0]
 
 
@@ -329,7 +329,7 @@ def test_config_path_input_reads_only_that_file(env):
     gh = FakeGitHub(configs={"ci/risk.yml": ENFORCE, ".github/pr-risk-instructions.yml": "version: 1\n"},
                     files=MEDIUM)
     assert run({**env, "PR_RISK_CONFIG": "ci/risk.yml"}, gh, None) == 1
-    assert gh.config_refs == [("ci/risk.yml", "base")]
+    assert gh.config_refs == [("ci/risk.yml", "main")]
 
 
 def test_adding_the_instructions_file_is_critical(env):
@@ -423,3 +423,10 @@ def test_wait_ends_on_a_comment_only_review(env):
     assert run(env, gh, None, sleep=waits.append) == 1     # held back: needs a person
     assert waits == [15]                                   # stopped waiting as soon as it reviewed
     assert "Copilot didn't approve" in gh.comments[0]
+
+
+def test_config_is_read_from_the_tip_of_the_base_branch(env):
+    # The PR's recorded base commit predates the config (as on ols#4); the branch tip has it.
+    gh = FakeGitHub(configs={".github/pr-risk-instructions.yml": ENFORCE}, files=MEDIUM)
+    assert run(env, gh, None) == 1                      # enforce, from main's current config
+    assert all(ref == "main" for _, ref in gh.config_refs)
