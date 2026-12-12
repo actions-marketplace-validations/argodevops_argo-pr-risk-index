@@ -143,6 +143,27 @@ class GitHub:
                 return
         self.rest("POST", f"repos/{self.repo}/issues/{number}/comments", {"body": body})
 
+    def ensure_label(self, name: str, color: str, description: str) -> None:
+        """Create the label with this colour, or recolour it if it still has GitHub's default grey.
+
+        A colour someone chose on purpose is left alone.
+        """
+        path = f"repos/{self.repo}/labels/{urllib.parse.quote(name, safe='')}"
+        try:
+            label = self.rest("GET", path)
+        except GitHubError as exc:
+            if exc.status != 404:
+                raise
+            try:
+                self.rest("POST", f"repos/{self.repo}/labels",
+                          {"name": name, "color": color, "description": description})
+            except GitHubError as exc2:
+                if exc2.status != 422:   # created meanwhile by a parallel run
+                    raise
+            return
+        if (label.get("color") or "").lower() == "ededed":
+            self.rest("PATCH", path, {"color": color, "description": description})
+
     def set_risk_label(self, number: int, current: list[str], wanted: str, all_risk_labels: list[str]) -> None:
         for label in current:
             if label in all_risk_labels and label != wanted:

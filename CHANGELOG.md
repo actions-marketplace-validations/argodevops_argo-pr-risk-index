@@ -3,6 +3,20 @@
 Versions follow [semantic versioning](https://semver.org). Repos pin `@v1` and get every 1.x
 release. See [Releasing](README.md#releasing) for what counts as major, minor and patch.
 
+## 1.2.0
+
+- A clearer PR comment:
+  - **Verdict first:** the tier in colour (🟢/🟡/🔴), the score as a whole number (rounded up,
+    so it never looks like a lower tier), and one line saying what happens next.
+  - **Checklist:** what this tier needs (AI review, approvals), each ✅ or ⏳.
+  - **Breakdown:** sorted by points, with plain names (Deploys, Size, Spread, Tests & review,
+    Critical files) and one plain-English reason each.
+  - **Tips:** "How to lower this score" only appears for tiers that need a person.
+  - **Small print:** the tiers table and config source are folded away.
+- `risk:*` labels are created green (tiers that auto-merge), amber, or red (the top tier). Labels
+  still in GitHub's default grey are recoloured; a colour someone chose is left alone.
+- The JSON output gains `why` for each signal.
+
 ## 1.1.2
 
 - Fixes a syntax error in `pr_risk/main.py` that 1.1.1 was tagged with. It contains the 1.1.1
