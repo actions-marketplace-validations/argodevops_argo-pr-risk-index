@@ -368,3 +368,23 @@ def test_does_not_wait_when_not_needed(env, config, files, reviews):
     waits = []
     run(env, gh, None, sleep=waits.append)
     assert waits == []
+
+
+def test_waits_when_a_clean_review_would_bring_it_into_the_low_tier(env):
+    # Deploying this code costs 10.5 points: medium (15+) before Copilot's credit, low after it.
+    cfg = ENFORCE + "ai_review: {wait_minutes: 1}\nsignals:\n  deploy_blast_radius: {default: 70}\n"
+    before = FakeGitHub(config=cfg.replace("wait_minutes: 1", "wait_minutes: 0"), files=LOW)
+    run(env, before, None)
+    assert "· medium" in before.comments[0]
+    gh = FakeGitHub(config=cfg, files=LOW, review_batches=[[], [COPILOT_HEAD]])
+    waits = []
+    assert run(env, gh, None, sleep=waits.append) == 0
+    assert waits == [15] and "· low" in gh.comments[0]
+
+
+def test_does_not_wait_when_open_ai_threads_keep_it_out_of_the_low_tier(env):
+    open_threads = [{"author": "copilot-pull-request-reviewer", "is_resolved": False, "is_outdated": False}] * 5
+    gh = FakeGitHub(config=ENFORCE + "ai_review: {wait_minutes: 5}\n", files=LOW, threads=open_threads)
+    waits = []
+    run(env, gh, None, sleep=waits.append)
+    assert waits == []

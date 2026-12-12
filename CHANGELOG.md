@@ -3,6 +3,12 @@
 Versions follow [semantic versioning](https://semver.org). Repos pin `@v1` and get every 1.x
 release. See [Releasing](README.md#releasing) for what counts as major, minor and patch.
 
+## 1.1.1
+
+- `ai_review.wait_minutes` now waits when a clean AI review would put the PR in a tier that
+  needs one, not only when it is already in that tier. A small PR usually scores just above the
+  low tier until the AI review's credit counts, so 1.1.0 rarely waited (internal-n8n-reporting#105).
+
 ## 1.1.0
 
 - `ai_review.wait_minutes`: when a PR is in a tier that needs an AI review and Copilot hasn't
