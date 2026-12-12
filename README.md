@@ -53,8 +53,8 @@ push ──► Copilot reviews the latest commit ──► open comments? ──
 - **Reviews by people** re-run the check through the re-score workflow.
 - **Resolved comments:** resolving Copilot's comments without pushing shows up when the check
   is re-run.
-- **Later pushes:** if a later push takes the PR out of the low tier, auto-merge is switched off
-  again.
+- **Later pushes:** if this action enabled auto-merge, it switches it off until the new commit
+  satisfies the tier again (for low tier, a clean Copilot review or a human approval is needed).
 
 ## Setup
 
