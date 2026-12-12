@@ -2,7 +2,8 @@
 
 Scores every pull request **0–100** for risk from five signals, posts the breakdown on
 the PR, labels it, and (in `enforce` mode) decides how many human approvals it needs
-and whether it can auto-merge. Each repo tunes it with one file, `.github/pr-risk.yml`.
+and whether it can auto-merge. Each repo tunes it with one file, `.github/pr-risk-instructions.yml`
+(or `.github/pr-risk.yml`, which still works).
 
 ```
 PR opened / pushed ──► score from the diff ─────────────┐
@@ -90,8 +91,8 @@ switched on is left alone.
 
 ## How the AI reviewer fits in (GitHub Copilot)
 
-Copilot code review never approves; it always leaves a "Comment" review. So it can't
-count as an approval. It feeds the score instead:
+Copilot's review never counts as an approval here, even when it leaves an "Approve" review:
+the tiers decide how many people must approve. It feeds the score instead:
 
 - **Copilot reviewed the PR's latest commit and every thread is resolved or outdated:** validation risk drops by `ai_review_clean` (−30 by default). A review of an earlier commit doesn't count, so code pushed after Copilot looked is never treated as reviewed. If the threads can't be read, the review doesn't count.
 - **Each open Copilot thread:** adds `ai_comment_each` (+10), capped at `ai_comment_cap`.
@@ -116,15 +117,23 @@ Setup per repo (or once for the org):
 2. **Tell Copilot what matters:** add `.github/copilot-instructions.md` saying what matters in that repo. Its comments become sharper, and so does the signal.
 3. **Check Copilot's reviewer name:** after the first Copilot review, check its login in the action log. It should match one of `ai_review.reviewers` (compared without `[bot]` and ignoring case).
 
-The re-score workflow listens to `pull_request_review`, so a Copilot review (or a person's)
-re-runs the check straight away. GitHub Actions has no trigger for a thread being resolved:
-resolving Copilot's threads shows up on the next push or review, or when you re-run the check.
+**Waiting for Copilot.** GitHub holds workflow runs that Copilot's own review triggers until a
+person approves them, so the re-score workflow can't pick up Copilot's review by itself. Set
+`ai_review.wait_minutes` (e.g. 10) and the run started by a push waits for Copilot instead:
+when a PR is in a tier that needs an AI review (low) and Copilot hasn't reviewed its latest
+commit, the run polls every 15 seconds until it has, then scores with the review counted. This
+uses runner minutes while it waits (Copilot usually takes 1–3 minutes), and only for PRs in
+that tier. A new push cancels a run that is still waiting.
+
+The re-score workflow still re-runs the check when a person reviews. GitHub Actions has no
+trigger for a thread being resolved: resolving Copilot's threads without pushing shows up on
+the next push or review, or when you re-run the check.
 
 ## Adding it to a repo
 
 1. **Allow the action:** the repo is public, so any repo can use it. If your organization only allows selected actions, add `argodevops/argo-pr-risk-index@*` to its allowed list.
 2. **Add the workflows:** copy [`examples/workflow.yml`](examples/workflow.yml) to `.github/workflows/pr-risk.yml`, and [`examples/rescore-workflow.yml`](examples/rescore-workflow.yml) to `.github/workflows/pr-risk-rescore.yml`. See [Why two workflows](#why-two-workflows).
-3. **Add the config:** copy [`examples/pr-risk.yml`](examples/pr-risk.yml) to `.github/pr-risk.yml`, then edit the paths and thresholds. Anything you leave out comes from [`pr_risk/default-config.yml`](pr_risk/default-config.yml).
+3. **Add the config:** copy [`examples/pr-risk-instructions.yml`](examples/pr-risk-instructions.yml) to `.github/pr-risk-instructions.yml`, then edit the paths and thresholds. Anything you leave out comes from [`pr_risk/default-config.yml`](pr_risk/default-config.yml).
 4. **Run it in advisory mode first:** leave `mode: advisory` for a couple of weeks and compare the scores with your own judgement.
 5. **Switch to enforce:**
    - set `mode: enforce`;
@@ -144,7 +153,7 @@ auto-merged.
 ### The config can't be loosened by the PR it judges
 
 The config is always read from the PR's **base** branch. A PR that changes
-`.github/pr-risk.yml` or the workflow scores 100% on critical files
+`.github/pr-risk-instructions.yml`, `.github/pr-risk.yml` or the workflow scores 100% on critical files
 (`overrides.protect_config`), and the new settings only apply once it has merged.
 
 ### Why two workflows
@@ -174,6 +183,7 @@ The most used options:
 - **`signals.validation.test_paths` and `non_code_paths`:** which changed files count as tests, and which need no tests at all. `match_tests` chooses whether a test only counts for the code it's named after.
 - **`signals.size.deletion_weight` and `recent_window_hours`:** how much a deleted line counts, and how far back the author's auto-merged PRs count towards size.
 - **`tiers`:** the score bands, with the approvals, AI review and auto-merge setting for each.
+- **`ai_review.wait_minutes`:** how long a low-tier PR's run waits for Copilot's review (see above). 0 = don't wait.
 - **`approvals.required_permission`:** `write` (default) or `admin`.
 - **`approvals.max_required` and `approvals.count_stale`:** cap the approvals needed, and choose whether an approval given on an earlier commit still counts.
 - **`overrides.force_review_label`:** anyone can add this label (default `needs-review`) to push a PR into the first tier that needs a person.
@@ -185,7 +195,7 @@ Action inputs:
 | --- | --- | --- |
 | `github-token` | `github.token` | Read the PR, write the comment and label |
 | `merge-token` | empty | Switch on auto-merge (see above) |
-| `config-path` | `.github/pr-risk.yml` | Config file, read from the base branch |
+| `config-path` | `.github/pr-risk-instructions.yml`, else `.github/pr-risk.yml` | Config file, read from the base branch |
 | `workflow-path` | `.github/workflows/pr-risk.yml` | The scoring workflow: changing it counts as critical, and `rescore` re-runs it |
 | `mode` | from config | `enforce` to enforce even if the config says `advisory`. It can't turn enforce off |
 | `comment` | `true` | Post/update the PR comment |

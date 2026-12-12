@@ -1,6 +1,6 @@
 # Default PR Risk Index config.
 #
-# A repo's own .github/pr-risk.yml is merged over this file: top-level sections
+# A repo's own .github/pr-risk-instructions.yml (or .github/pr-risk.yml) is merged over this file: top-level sections
 # and each signal are merged key by key, and any value you set (including a list
 # or a `paths` map) replaces the default value whole.
 
@@ -84,6 +84,12 @@ ai_review:
   reviewers:
     - copilot-pull-request-reviewer
     - copilot
+  # When a PR is in a tier that needs an AI review (low) and the AI reviewer hasn't reviewed
+  # its latest commit yet, the run waits up to this many minutes for it (0 = don't wait).
+  # Runs that Copilot's review triggers are held by GitHub for approval, so without this a
+  # low-risk PR isn't re-scored after Copilot reviews until someone re-runs the check.
+  # Waiting uses runner minutes (Copilot usually takes 1-3 min). Most 30.
+  wait_minutes: 0
 
 approvals:
   required_permission: write  # write or admin: the reviewer's permission on the repo, checked via the API

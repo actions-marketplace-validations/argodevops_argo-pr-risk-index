@@ -3,6 +3,9 @@
 # Reviews have no pull_request_target trigger, so this workflow runs the PR's own copy of
 # itself. It doesn't score anything: it re-runs the latest pr-risk.yml run (from the base
 # branch), which reads the new review. Keep its job name different from the required check.
+#
+# This is for reviews by people. GitHub holds runs that Copilot's review triggers until
+# someone approves them; ai_review.wait_minutes in the config covers Copilot instead.
 name: PR Risk Index re-score
 
 on:

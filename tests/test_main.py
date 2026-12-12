@@ -11,7 +11,7 @@ from pr_risk.report import MARKER
 class FakeGitHub:
     def __init__(self, config=None, files=None, reviews=None, threads=None, labels=(), auto_merge=None,
                  threads_error=False, permissions=None, recent=None, pr_files=None, login="merge-app[bot]",
-                 runs=None):
+                 runs=None, configs=None, review_batches=None):
         self.config = config
         self._files = files or [{"filename": "README.md", "additions": 3, "deletions": 0}]
         self._reviews = reviews or []
@@ -23,6 +23,8 @@ class FakeGitHub:
         self.label_calls = []
         self.auto_merge_calls = []
         self.config_refs = []
+        self.configs = configs           # path -> text; overrides `config` when given
+        self.review_batches = list(review_batches or [])   # successive reviews() answers
         self._permissions = permissions or {}
         self._recent = recent or []
         self._pr_files = pr_files or {}
@@ -39,12 +41,16 @@ class FakeGitHub:
 
     def file_text(self, path, ref):
         self.config_refs.append((path, ref))
+        if self.configs is not None:
+            return self.configs.get(path)
         return self.config
 
     def files(self, number):
         return self._pr_files.get(number, self._files) if number != 7 else self._files
 
     def reviews(self, number):
+        if self.review_batches:
+            return self.review_batches.pop(0) if len(self.review_batches) > 1 else self.review_batches[0]
         return self._reviews
 
     def review_threads(self, number):
@@ -96,7 +102,7 @@ def env(tmp_path):
 def test_reads_config_from_base_and_comments(env, tmp_path):
     gh = FakeGitHub()
     assert run(env, gh, None) == 0
-    assert gh.config_refs == [(".github/pr-risk.yml", "base")]
+    assert gh.config_refs == [(".github/pr-risk-instructions.yml", "base"), (".github/pr-risk.yml", "base")]
     assert MARKER in gh.comments[0]
     assert "defaults (no config" in gh.comments[0]
     assert gh.label_calls == [([], "risk:none")]
@@ -288,3 +294,77 @@ def test_rescore_error_fails(review_env, capsys):
     gh.rerun = boom
     assert run(review_env, gh, None) == 1
     assert "actions: write" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- config file name
+
+ENFORCE = "version: 1\nmode: enforce\n"
+
+
+def test_prefers_pr_risk_instructions(env):
+    gh = FakeGitHub(configs={".github/pr-risk-instructions.yml": ENFORCE, ".github/pr-risk.yml": "version: 1\n"},
+                    files=MEDIUM)
+    assert run(env, gh, None) == 1                       # enforce, from the instructions file
+    assert gh.config_refs == [(".github/pr-risk-instructions.yml", "base")]
+    assert "`.github/pr-risk-instructions.yml` on the base branch" in gh.comments[0]
+
+
+def test_falls_back_to_pr_risk_yml(env):
+    gh = FakeGitHub(configs={".github/pr-risk.yml": ENFORCE}, files=MEDIUM)
+    assert run(env, gh, None) == 1
+    assert "`.github/pr-risk.yml` on the base branch" in gh.comments[0]
+
+
+def test_config_path_input_reads_only_that_file(env):
+    gh = FakeGitHub(configs={"ci/risk.yml": ENFORCE, ".github/pr-risk-instructions.yml": "version: 1\n"},
+                    files=MEDIUM)
+    assert run({**env, "PR_RISK_CONFIG": "ci/risk.yml"}, gh, None) == 1
+    assert gh.config_refs == [("ci/risk.yml", "base")]
+
+
+def test_adding_the_instructions_file_is_critical(env):
+    gh = FakeGitHub(configs={".github/pr-risk.yml": "version: 1\n"},
+                    files=[{"filename": ".github/pr-risk-instructions.yml", "additions": 3, "deletions": 0}])
+    run(env, gh, None)
+    assert "changes the PR Risk Index config or workflow" in gh.comments[0]
+
+
+# ---------------------------------------------------------------- waiting for the AI review
+
+LOW = [{"filename": "src/a.py", "additions": 5, "deletions": 0},
+       {"filename": "tests/test_a.py", "additions": 5, "deletions": 0}]
+COPILOT_HEAD = {"user": {"login": "copilot-pull-request-reviewer[bot]", "type": "Bot"}, "state": "APPROVED",
+                "author_association": "NONE", "submitted_at": "2026-01-01T00:00:00Z", "commit_id": "head"}
+
+
+def test_waits_for_the_ai_review_then_passes(env, capsys):
+    gh = FakeGitHub(config=ENFORCE + "ai_review: {wait_minutes: 2}\n", files=LOW,
+                    review_batches=[[], [], [], [COPILOT_HEAD]])
+    waits = []
+    assert run(env, gh, None, sleep=waits.append) == 0
+    assert waits == [15, 15, 15]
+    out = capsys.readouterr().out
+    assert "Waiting up to 2 min for the AI review of head" in out and "AI review arrived" in out
+    assert "reviewed the latest commit" in gh.comments[0]
+    assert gh.label_calls == [([], "risk:low")]
+
+
+def test_gives_up_after_wait_minutes(env, capsys):
+    gh = FakeGitHub(config=ENFORCE + "ai_review: {wait_minutes: 1}\n", files=LOW, review_batches=[[]])
+    waits = []
+    assert run(env, gh, None, sleep=waits.append) == 1    # enforce: still waiting for the AI review
+    assert len(waits) == 4                                 # 60s / 15s
+    assert "No AI review of head after 1 min" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("config,files,reviews", [
+    (ENFORCE, LOW, []),                                                       # wait_minutes 0 (default)
+    (ENFORCE + "ai_review: {wait_minutes: 5}\n", MEDIUM, []),                 # medium: needs a person anyway
+    (ENFORCE + "ai_review: {wait_minutes: 5}\n", LOW, [COPILOT_HEAD]),        # already reviewed
+    (ENFORCE + "ai_review: {wait_minutes: 5}\n", LOW, [approval("bob")]),     # an approval stands in
+])
+def test_does_not_wait_when_not_needed(env, config, files, reviews):
+    gh = FakeGitHub(config=config, files=files, reviews=reviews, permissions={"bob": "write"})
+    waits = []
+    run(env, gh, None, sleep=waits.append)
+    assert waits == []
