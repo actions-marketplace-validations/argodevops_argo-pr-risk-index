@@ -56,10 +56,10 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
     config_path, text = candidates[0], None
     for path in candidates:
         text = client.file_text(path, base_sha)
-        if text:
+        if text is not None:
             config_path = path
             break
-    source = f"`{config_path}` on the base branch" if text else "defaults (no config on the base branch)"
+    source = f"`{config_path}` on the base branch" if text is not None else "defaults (no config on the base branch)"
     try:
         cfg = load_config(text)
     except ConfigError as exc:
