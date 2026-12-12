@@ -10,7 +10,7 @@ The score is a weighted average of five signals, each measured from the diff:
 
 | Signal | Weight | Measures |
 | --- | ---: | --- |
-| `size` | 0.20 | Lines changed (deleted lines count 25%), plus the author's low-tier PRs merged in the last 24h |
+| `size` | 0.20 | Lines changed (deleted lines count 25%), plus the author's auto-merged PRs merged in the last 24h |
 | `surface_area` | 0.15 | Files and top-level areas touched |
 | `critical_files` | 0.30 | The riskiest changed file, from your `paths` map (auth, money, infra, CI) |
 | `deploy_blast_radius` | 0.15 | What merging deploys, from your `paths` map |
