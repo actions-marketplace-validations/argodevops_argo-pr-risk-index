@@ -3,6 +3,11 @@
 Versions follow [semantic versioning](https://semver.org). Repos pin `@v1` and get every 1.x
 release. See [Releasing](README.md#releasing) for what counts as major, minor and patch.
 
+## 1.0.2
+
+- The "move these files into their own PR" tip is only suggested when the rest of the PR still
+  changes code. It used to suggest splitting a PR's only code file away from its own tests.
+
 ## 1.0.1
 
 - Marketplace branding in `action.yml` (shield icon, orange).

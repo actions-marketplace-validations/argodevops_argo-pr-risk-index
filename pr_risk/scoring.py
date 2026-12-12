@@ -536,7 +536,9 @@ def lower_score_tips(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: i
 
     risky = _risky_files(cfg, files, protected_paths)
     rest = [f for f in files if f not in risky]
-    if risky and rest:
+    # Only worth splitting if the rest still changes code: splitting the code from its own
+    # tests or docs just leaves a PR with nothing to review.
+    if risky and any(f in code for f in rest):
         alone = rescore(risky)
         add(f"Move {_list_files([f['filename'] for f in risky])} into their own PR (that PR would score "
             f"{alone:.2f}, {tier_for(cfg, risky, alone)[0]['name']})", rescore(rest), rest)
