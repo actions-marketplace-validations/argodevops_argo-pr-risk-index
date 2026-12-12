@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -27,7 +28,7 @@ class GitHub:
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "internal-pr-risk-index",
+            "User-Agent": "argo-pr-risk-index",
             **({"Content-Type": "application/json"} if data else {}),
         })
         try:
@@ -75,6 +76,38 @@ class GitHub:
                 return None
             raise
         return base64.b64decode(data["content"]).decode()
+
+    def permission(self, login: str) -> str:
+        """The user's permission on the repo: admin, write, read or none."""
+        try:
+            data = self.rest("GET", f"repos/{self.repo}/collaborators/{urllib.parse.quote(login)}/permission")
+        except GitHubError as exc:
+            if exc.status == 404:
+                return "none"
+            raise
+        return data.get("permission") or "none"
+
+    def viewer_login(self) -> str:
+        return self.graphql("query { viewer { login } }", {})["viewer"]["login"]
+
+    def recent_merged_prs(self, author: str, since: str, limit: int = 20) -> list[dict]:
+        """The author's PRs merged since an ISO time (search results: number, labels)."""
+        who = f"app/{author.removesuffix('[bot]')}" if author.endswith("[bot]") else author
+        q = urllib.parse.quote(f"repo:{self.repo} is:pr is:merged author:{who} merged:>={since}")
+        data = self.rest("GET", f"search/issues?q={q}&sort=updated&order=desc&per_page={limit}")
+        return data.get("items") or []
+
+    def workflow_runs(self, workflow_file: str, head_sha: str, event: str) -> list[dict]:
+        """Runs of a workflow for a commit and event, newest first."""
+        path = (f"repos/{self.repo}/actions/workflows/{urllib.parse.quote(workflow_file)}/runs"
+                f"?event={event}&head_sha={head_sha}&per_page=20")
+        return (self.rest("GET", path) or {}).get("workflow_runs") or []
+
+    def workflow_run(self, run_id: int) -> dict:
+        return self.rest("GET", f"repos/{self.repo}/actions/runs/{run_id}")
+
+    def rerun(self, run_id: int) -> None:
+        self.rest("POST", f"repos/{self.repo}/actions/runs/{run_id}/rerun")
 
     def review_threads(self, number: int) -> list[dict]:
         owner, name = self.repo.split("/", 1)
@@ -127,4 +160,12 @@ class GitHub:
                  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) { clientMutationId }
                }""",
             {"id": node_id, "method": method.upper()},
+        )
+
+    def disable_auto_merge(self, node_id: str) -> None:
+        self.graphql(
+            """mutation($id: ID!) {
+                 disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId }
+               }""",
+            {"id": node_id},
         )

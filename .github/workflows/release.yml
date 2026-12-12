@@ -1,0 +1,67 @@
+name: release
+
+# Push a tag vX.Y.Z on a commit on main. This runs the tests, moves the major tag (vX) to
+# that commit so repos pinned to @vX get it, and publishes a GitHub release with the
+# CHANGELOG.md section for X.Y.Z.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ github.ref_name }}
+    steps:
+      # Plain git, python3 and gh: no third-party actions (the org allows only argodevops actions).
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git config http.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Tag is on main
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          if [ "$status" != "identical" ] && [ "$status" != "behind" ]; then
+            echo "::error::$VERSION is not on main (compare status: $status). Tag a commit on main."
+            exit 1
+          fi
+
+      - name: Changelog has this version
+        run: |
+          awk -v v="${VERSION#v}" '
+            $0 ~ "^## " { if (found) exit; if ($2 == v) { found = 1; next } }
+            found { print }
+            END { if (!found) exit 1 }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md" || {
+            echo "::error::CHANGELOG.md has no '## ${VERSION#v}' section."
+            exit 1
+          }
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Tests
+        run: |
+          python3 -m venv .venv && .venv/bin/pip install --quiet -r requirements.txt pytest
+          .venv/bin/python -m pytest -q
+          .venv/bin/python -c "from pr_risk.config import load_config; load_config(open('examples/pr-risk.yml').read())"
+
+      - name: Move the major tag
+        run: |
+          major="${VERSION%%.*}"
+          git tag -f "$major" "$GITHUB_SHA"
+          git push -q -f origin "refs/tags/$major"
+          echo "$major now points at $VERSION"
+
+      - name: Publish the release
+        run: gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

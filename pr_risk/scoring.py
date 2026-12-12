@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -47,6 +48,18 @@ def file_names(f: dict) -> list[str]:
     return names
 
 
+def first_match(mapping: dict | None, name: str):
+    """Value of the first pattern (in config order) matching this path, or None."""
+    for pattern, value in (mapping or {}).items():
+        if glob_regex(pattern).match(name):
+            return value
+    return None
+
+
+def _list_files(names: list[str]) -> str:
+    return ", ".join(f"`{n}`" for n in names[:3]) + (f" +{len(names) - 3} more" if len(names) > 3 else "")
+
+
 # ---------------------------------------------------------------- results
 
 @dataclass
@@ -58,6 +71,13 @@ class Signal:
     measured: str
     notes: list[str] = field(default_factory=list)
     points: float = 0.0  # filled in once weights are normalised
+
+
+@dataclass
+class Recent:
+    """The author's PRs auto-merged within the size signal's recent window."""
+    prs: int = 0
+    files: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -78,6 +98,8 @@ class Result:
     auto_merge_reason: str
     mode: str
     forced_review: bool
+    raised_by: list[str] = field(default_factory=list)   # files whose min_tier raised the tier
+    ai_threads_unknown: bool = False
     tips: list = field(default_factory=list)
 
 
@@ -87,20 +109,38 @@ def _clamp(x: float) -> float:
     return max(0.0, min(1.0, x))
 
 
-def size_signal(cfg: dict, files: list[dict]) -> Signal:
-    s = cfg["signals"]["size"]
+def _weighted_lines(s: dict, files: list[dict]) -> tuple[float, int, int]:
     counted = [f for f in files if not matches(f["filename"], s.get("ignore"))]
-    lines = sum(f.get("additions", 0) + f.get("deletions", 0) for f in counted)
+    adds = sum(f.get("additions", 0) for f in counted)
+    dels = sum(f.get("deletions", 0) for f in counted)
+    return adds + s.get("deletion_weight", 1) * dels, adds, dels
+
+
+def size_signal(cfg: dict, files: list[dict], recent: Recent | None = None) -> Signal:
+    s = cfg["signals"]["size"]
+    lines, adds, dels = _weighted_lines(s, files)
+    recent_lines = _weighted_lines(s, recent.files)[0] if recent and recent.prs else 0.0
+    total = lines + recent_lines
     low, high = s["low_lines"], s["high_lines"]
-    if lines <= low:
+    if total <= low:
         risk = 0.0
     elif s["scale"] == "log":
-        risk = (math.log(lines) - math.log(low)) / (math.log(high) - math.log(low))
+        risk = (math.log(total) - math.log(low)) / (math.log(high) - math.log(low))
     else:
-        risk = (lines - low) / (high - low)
-    ignored = len(files) - len(counted)
-    notes = [f"{ignored} ignored file(s) not counted"] if ignored else []
-    return Signal("size", "Size", s["weight"], _clamp(risk), f"{lines} lines", notes)
+        risk = (total - low) / (high - low)
+    notes = []
+    ignored = sum(1 for f in files if matches(f["filename"], s.get("ignore")))
+    if ignored:
+        notes.append(f"{ignored} ignored file(s) not counted")
+    dw = s.get("deletion_weight", 1)
+    if dels and dw != 1:
+        notes.append(f"+{adds} −{dels}, deletions count {dw:.0%}")
+    measured = f"{round(lines)} lines"
+    if recent_lines:
+        measured += f" + {round(recent_lines)} recent"
+        notes.append(f"{recent.prs} PR(s) by the same author auto-merged in the last "
+                     f"{s.get('recent_window_hours')}h count too")
+    return Signal("size", "Size", s["weight"], _clamp(risk), measured, notes)
 
 
 def surface_signal(cfg: dict, files: list[dict]) -> Signal:
@@ -121,10 +161,7 @@ def surface_signal(cfg: dict, files: list[dict]) -> Signal:
 
 def path_pct(settings: dict, name: str) -> float | None:
     """% of the first pattern (in config order) matching this path, or None."""
-    for pattern, value in (settings.get("paths") or {}).items():
-        if glob_regex(pattern).match(name):
-            return value
-    return None
+    return first_match(settings.get("paths"), name)
 
 
 def _path_score(settings: dict, files: list[dict]) -> tuple[float, list[str]]:
@@ -155,8 +192,7 @@ def critical_signal(cfg: dict, files: list[dict], protected_paths: list[str]) ->
             risk, top = 1.0, touched
             notes.append("changes the PR Risk Index config or workflow")
     if top and risk > 0:
-        shown = ", ".join(f"`{t}`" for t in top[:3]) + (f" +{len(top) - 3} more" if len(top) > 3 else "")
-        notes.append(shown)
+        notes.append(_list_files(top))
     measured = f"{round(risk * 100)}% file" if risk > 0 else "none"
     return Signal("critical_files", "Critical files", s["weight"], risk, measured, notes)
 
@@ -168,20 +204,76 @@ def blast_signal(cfg: dict, files: list[dict]) -> Signal:
     return Signal("deploy_blast_radius", "Deploy blast radius", s["weight"], risk, f"{round(risk * 100)}%", notes)
 
 
+# ------------------------------------------------ which tests count
+
+TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs"}
+_TEST_PREFIX = re.compile(r"^tests?[_-](?=.)", re.IGNORECASE)
+_TEST_SUFFIX = re.compile(r"(?<=.)(?:[_-](?:tests?|spec)|Tests?|Spec)$")   # foo_test, foo-spec, FooTest
+
+
+def _base(path: str, lower: bool = True) -> str:
+    """File name up to its first dot: `src/Foo.test.ts` -> `foo`."""
+    base = path.rsplit("/", 1)[-1].split(".", 1)[0]
+    return base.lower() if lower else base
+
+
+def subject_of_test(path: str) -> str:
+    """What a test file is named after: `test_foo.py`, `foo_test.go`, `FooTest.java`, `foo.spec.ts` -> `foo`."""
+    base = _base(path, lower=False)
+    stripped = _TEST_PREFIX.sub("", base)
+    if stripped == base:
+        stripped = _TEST_SUFFIX.sub("", base)
+    return stripped.lower()
+
+
+def code_keys(path: str) -> set[str]:
+    """Names a test can be named after to count for this file: its own name, or any folder it is in."""
+    parts = path.lower().split("/")
+    return {_base(path)} | {p for p in parts[:-1] if p not in TEST_DIRS}
+
+
+def substantive(f: dict) -> bool:
+    """False when every added line is blank or only re-indents/moves an existing line."""
+    patch = f.get("patch")
+    if patch is None:   # binary, too large, or not given: trust the counts
+        return f.get("additions", 0) > 0
+    added = Counter(l[1:].strip() for l in patch.splitlines() if l.startswith("+"))
+    removed = Counter(l[1:].strip() for l in patch.splitlines() if l.startswith("-"))
+    added.pop("", None)
+    return bool(added - removed)
+
+
+def code_with_tests(cfg: dict, files: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    """(code files, those with a matching substantive test change, the substantive test files)."""
+    v = cfg["signals"]["validation"]
+    tests = [f for f in files if matches(f["filename"], v.get("test_paths")) and substantive(f)]
+    code = [f for f in files if not matches(f["filename"], v.get("test_paths"))
+            and not matches(f["filename"], v.get("non_code_paths"))]
+    if not tests:
+        return code, [], tests
+    if not v.get("match_tests", True):
+        return code, code, tests
+    subjects = {subject_of_test(t["filename"]) for t in tests}
+    covered = [f for f in code if any(subjects & code_keys(n) for n in file_names(f))]
+    return code, covered, tests
+
+
 def validation_signal(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: int,
                       assume_tests: bool = False) -> Signal:
     s = cfg["signals"]["validation"]
-    tests = [f for f in files if matches(f["filename"], s.get("test_paths"))]
-    code = [f for f in files
-            if not matches(f["filename"], s.get("test_paths"))
-            and not matches(f["filename"], s.get("non_code_paths"))]
+    code, covered, tests = code_with_tests(cfg, files)
     notes = []
     if not code:
         return Signal("validation", "Validation", s["weight"], 0.0, "no code changed", ["docs/tests only"])
     pct = s.get("baseline", 50)
-    if tests or assume_tests:
-        pct += s.get("tests_changed_with_code", 0)
-        notes.append(f"tests changed ({len(tests)} file(s))")
+    share = 1.0 if assume_tests else len(covered) / len(code)
+    pct += s.get("tests_changed_with_code", 0) * share
+    if assume_tests or len(covered) == len(code):
+        notes.append("tests changed with the code")
+    elif covered:
+        notes.append(f"tests changed for {len(covered)} of {len(code)} code file(s)")
+    elif tests:
+        notes.append("tests changed, but none named after the changed code")
     else:
         notes.append("no tests changed")
     if ai_reviewed and ai_open == 0:
@@ -198,36 +290,65 @@ def validation_signal(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: 
 
 # ---------------------------------------------------------------- reviews
 
+PERMISSION_RANK = {"none": 0, "read": 1, "write": 2, "admin": 3}
+
+
 def normalise_login(login: str | None) -> str:
     return (login or "").lower().removesuffix("[bot]")
 
 
-def ai_review_state(cfg: dict, reviews: list[dict], threads: list[dict]) -> tuple[bool, str | None, int]:
+def ai_review_state(cfg: dict, pr: dict, reviews: list[dict],
+                    threads: list[dict] | None) -> tuple[bool, str | None, int]:
+    """(reviewed, reviewer, open threads).
+
+    reviewed: an AI reviewer has reviewed the PR's latest commit, so code pushed after its
+    review is never treated as reviewed. reviewer: the AI reviewer's login, if it reviewed any
+    commit. Unreadable threads (None) never count as a review.
+    """
     names = {normalise_login(r) for r in cfg["ai_review"].get("reviewers") or []}
-    reviewer = None
+    head = (pr.get("head") or {}).get("sha")
+    reviewer, latest = None, False
     for r in reviews:
         login = (r.get("user") or {}).get("login")
         if normalise_login(login) in names:
             reviewer = login
+            latest = latest or r.get("commit_id") == head
+    if threads is None:
+        return False, reviewer, 0
     open_threads = sum(1 for t in threads
                        if normalise_login(t.get("author")) in names
                        and not t.get("is_resolved") and not t.get("is_outdated"))
-    return reviewer is not None, reviewer, open_threads
+    return latest, reviewer, open_threads
 
 
-def human_reviews(cfg: dict, pr: dict, reviews: list[dict]) -> tuple[list[str], list[str]]:
-    """Approvers and people with an outstanding change request (latest decisive review per person)."""
-    eligible = set(cfg["approvals"].get("eligible_associations") or [])
+def human_reviewers(cfg: dict, pr: dict, reviews: list[dict]) -> list[str]:
+    """Logins whose reviews could count, before their repo permission is checked."""
     ai_names = {normalise_login(r) for r in cfg["ai_review"].get("reviewers") or []}
     author = (pr.get("user") or {}).get("login")
+    out = []
+    for r in reviews:
+        user = r.get("user") or {}
+        login = user.get("login")
+        if (login and login != author and user.get("type") != "Bot" and normalise_login(login) not in ai_names
+                and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED") and login not in out):
+            out.append(login)
+    return out
+
+
+def human_reviews(cfg: dict, pr: dict, reviews: list[dict],
+                  permissions: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Approvers and people with an outstanding change request (latest decisive review per person).
+
+    Only people whose repo permission (from `permissions`) is at least `approvals.required_permission`.
+    """
+    need = PERMISSION_RANK[cfg["approvals"].get("required_permission", "write")]
+    allowed = {l for l in human_reviewers(cfg, pr, reviews)
+               if PERMISSION_RANK.get(permissions.get(l, "none"), 0) >= need}
     head = (pr.get("head") or {}).get("sha")
     latest: dict[str, str] = {}
     for r in sorted(reviews, key=lambda r: r.get("submitted_at") or ""):
-        user = r.get("user") or {}
-        login = user.get("login")
-        if not login or login == author or user.get("type") == "Bot" or normalise_login(login) in ai_names:
-            continue
-        if r.get("author_association") not in eligible:
+        login = (r.get("user") or {}).get("login")
+        if login not in allowed:
             continue
         state = r.get("state")
         if state == "APPROVED" and not cfg["approvals"].get("count_stale", True) and r.get("commit_id") != head:
@@ -239,7 +360,7 @@ def human_reviews(cfg: dict, pr: dict, reviews: list[dict]) -> tuple[list[str], 
     return approvers, blocking
 
 
-# ---------------------------------------------------------------- evaluate
+# ---------------------------------------------------------------- tiers
 
 def pick_tier(cfg: dict, score: float) -> dict:
     for tier in cfg["tiers"]:
@@ -248,11 +369,42 @@ def pick_tier(cfg: dict, score: float) -> dict:
     return cfg["tiers"][-1]
 
 
+def tier_floor(cfg: dict, files: list[dict]) -> tuple[dict | None, list[str]]:
+    """Highest `critical_files.min_tier` any file reaches (first matching pattern per file), and those files."""
+    floors = cfg["signals"]["critical_files"].get("min_tier") or {}
+    if not floors:
+        return None, []
+    index = {t["name"]: i for i, t in enumerate(cfg["tiers"])}
+    best, top = -1, []
+    for f in files:
+        found = [index[t] for t in (first_match(floors, n) for n in file_names(f)) if t is not None]
+        if not found:
+            continue
+        i = max(found)
+        if i > best:
+            best, top = i, [f["filename"]]
+        elif i == best:
+            top.append(f["filename"])
+    return (cfg["tiers"][best], top) if best >= 0 else (None, [])
+
+
+def tier_for(cfg: dict, files: list[dict], score: float) -> tuple[dict, list[str]]:
+    """Tier for a score, raised to the files' min_tier; also returns the files that raised it."""
+    tier = pick_tier(cfg, score)
+    floor, files_ = tier_floor(cfg, files)
+    if floor is not None and cfg["tiers"].index(floor) > cfg["tiers"].index(tier):
+        return floor, files_
+    return tier, []
+
+
+# ---------------------------------------------------------------- evaluate
+
 def score_signals(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: int,
-                  protected_paths: list[str] | None = None, assume_tests: bool = False):
+                  protected_paths: list[str] | None = None, assume_tests: bool = False,
+                  recent: Recent | None = None):
     """The five signals and the 0-100 score for a set of files and AI-review state."""
     signals = [
-        size_signal(cfg, files),
+        size_signal(cfg, files, recent),
         surface_signal(cfg, files),
         critical_signal(cfg, files, protected_paths or []),
         blast_signal(cfg, files),
@@ -265,19 +417,26 @@ def score_signals(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: int,
     return signals, score
 
 
-def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], threads: list[dict],
-             protected_paths: list[str] | None = None) -> Result:
-    ai_reviewed, ai_reviewer, ai_open = ai_review_state(cfg, reviews, threads)
-    signals, score = score_signals(cfg, files, ai_reviewed, ai_open, protected_paths)
+def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], threads: list[dict] | None,
+             protected_paths: list[str] | None = None, permissions: dict[str, str] | None = None,
+             recent: Recent | None = None) -> Result:
+    """Score and judge a PR.
 
-    tier = pick_tier(cfg, score)
+    threads: the PR's review threads, or None when they couldn't be read.
+    permissions: repo permission (admin/write/read/none) of each login in human_reviewers().
+    recent: the author's recently auto-merged PRs, counted towards size.
+    """
+    ai_reviewed, ai_reviewer, ai_open = ai_review_state(cfg, pr, reviews, threads)
+    signals, score = score_signals(cfg, files, ai_reviewed, ai_open, protected_paths, recent=recent)
+
+    tier, raised_by = tier_for(cfg, files, score)
     labels = {l.get("name") for l in pr.get("labels") or []}
     force_label = cfg["overrides"].get("force_review_label")
     forced = bool(force_label and force_label in labels and tier["approvals"] == 0)
     if forced:
         tier = next((t for t in cfg["tiers"] if t["approvals"] > 0), cfg["tiers"][-1])
 
-    approvers, blocking = human_reviews(cfg, pr, reviews)
+    approvers, blocking = human_reviews(cfg, pr, reviews, permissions or {})
     needed = tier["approvals"]
     cap = cfg["approvals"].get("max_required")
     if cap is not None:
@@ -289,8 +448,11 @@ def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], thread
     if blocking:
         blockers.append("changes requested by " + ", ".join(blocking))
     ai_requirement = bool(tier.get("require_ai_review"))
-    if ai_requirement and not ai_reviewed and not approvers:
-        blockers.append("waiting for the AI review (or one human approval)")
+    if ai_requirement and not approvers:   # a clean AI review of the latest commit, or one approval
+        if not ai_reviewed:
+            blockers.append("waiting for the AI review of the latest commit (or one human approval)")
+        elif ai_open:
+            blockers.append(f"{ai_open} open AI review thread(s) to resolve (or one human approval)")
     satisfied = not blockers
 
     author = (pr.get("user") or {}).get("login")
@@ -311,8 +473,10 @@ def evaluate(cfg: dict, pr: dict, files: list[dict], reviews: list[dict], thread
                   changes_requested_by=blocking, ai_reviewed=ai_reviewed, ai_reviewer=ai_reviewer,
                   ai_open_threads=ai_open, ai_requirement=ai_requirement, blockers=blockers,
                   satisfied=satisfied, auto_merge_eligible=eligible, auto_merge_reason=reason,
-                  mode=cfg["mode"], forced_review=forced,
-                  tips=lower_score_tips(cfg, files, ai_reviewed, ai_open, protected_paths or [], score))
+                  mode=cfg["mode"], forced_review=forced, raised_by=raised_by,
+                  ai_threads_unknown=threads is None,
+                  tips=lower_score_tips(cfg, files, ai_reviewed, ai_open, protected_paths or [], score,
+                                        recent=recent))
 
 
 # ---------------------------------------------------------------- tips
@@ -326,7 +490,10 @@ class Tip:
 
 
 def _risky_files(cfg: dict, files: list[dict], protected_paths: list[str]) -> list[dict]:
-    """Files that set the critical score (or, if none, the blast radius score)."""
+    """Files that set the tier floor, the critical score or (if neither) the blast radius score."""
+    floor, floor_files = tier_floor(cfg, files)
+    if floor is not None and cfg["tiers"].index(floor) > 0:
+        return [f for f in files if f["filename"] in floor_files]
     for name in ("critical_files", "deploy_blast_radius"):
         settings = cfg["signals"][name]
         risk, top = _path_score(settings, files)
@@ -341,51 +508,54 @@ def _risky_files(cfg: dict, files: list[dict], protected_paths: list[str]) -> li
 
 def lower_score_tips(cfg: dict, files: list[dict], ai_reviewed: bool, ai_open: int,
                      protected_paths: list[str], score: float, limit: int = 3,
-                     min_saving: float = 1.0) -> list[Tip]:
+                     min_saving: float = 1.0, recent: Recent | None = None) -> list[Tip]:
     """What would lower this PR's score most, each worked out by re-scoring."""
     tips: list[Tip] = []
 
-    def add(text: str, new_score: float) -> None:
+    def add(text: str, new_score: float, kept: list[dict]) -> None:
         saving = round(score - new_score, 2)
         if saving >= min_saving:
-            tips.append(Tip(text, new_score, saving, pick_tier(cfg, new_score)["name"]))
+            tips.append(Tip(text, new_score, saving, tier_for(cfg, kept, new_score)[0]["name"]))
+
+    def rescore(subset: list[dict], **kw) -> float:
+        kw = {"ai_reviewed": ai_reviewed, "ai_open": ai_open, **kw}
+        return score_signals(cfg, subset, kw["ai_reviewed"], kw["ai_open"], protected_paths,
+                             assume_tests=kw.get("assume_tests", False), recent=recent)[1]
 
     v = cfg["signals"]["validation"]
-    code = [f for f in files if not matches(f["filename"], v.get("test_paths"))
-            and not matches(f["filename"], v.get("non_code_paths"))]
-    has_tests = any(matches(f["filename"], v.get("test_paths")) for f in files)
-    if code and not has_tests:
-        add("Add or update tests alongside the code",
-            score_signals(cfg, files, ai_reviewed, ai_open, protected_paths, assume_tests=True)[1])
+    code, covered, _ = code_with_tests(cfg, files)
+    untested = [f["filename"] for f in code if f not in covered]
+    if untested:
+        add(f"Add or update tests for {_list_files(untested)}", rescore(files, assume_tests=True), files)
 
     if ai_open:
-        add(f"Resolve the {ai_open} open AI review thread(s)",
-            score_signals(cfg, files, True, 0, protected_paths)[1])
+        add(f"Resolve the {ai_open} open AI review thread(s)", rescore(files, ai_reviewed=True, ai_open=0), files)
     elif not ai_reviewed:
         add("Get a clean AI review (e.g. request Copilot as a reviewer)",
-            score_signals(cfg, files, True, 0, protected_paths)[1])
+            rescore(files, ai_reviewed=True, ai_open=0), files)
 
     risky = _risky_files(cfg, files, protected_paths)
     rest = [f for f in files if f not in risky]
     if risky and rest:
-        rest_score = score_signals(cfg, rest, ai_reviewed, ai_open, protected_paths)[1]
-        alone = score_signals(cfg, risky, ai_reviewed, ai_open, protected_paths)[1]
-        names = ", ".join(f"`{f['filename']}`" for f in risky[:3]) + (f" +{len(risky) - 3} more" if len(risky) > 3 else "")
-        add(f"Move {names} into their own PR (that PR would score {alone:.2f}, "
-            f"{pick_tier(cfg, alone)['name']})", rest_score)
+        alone = rescore(risky)
+        add(f"Move {_list_files([f['filename'] for f in risky])} into their own PR (that PR would score "
+            f"{alone:.2f}, {tier_for(cfg, risky, alone)[0]['name']})", rescore(rest), rest)
 
     docs = [f for f in files if f not in risky and f not in code
             and not matches(f["filename"], v.get("test_paths"))]
     if docs and len(docs) < len(files):
         remaining = [f for f in files if f not in docs]
-        add(f"Move the {len(docs)} docs/non-code file(s) into their own PR",
-            score_signals(cfg, remaining, ai_reviewed, ai_open, protected_paths)[1])
+        add(f"Move the {len(docs)} docs/non-code file(s) into their own PR", rescore(remaining), remaining)
 
     size = cfg["signals"]["size"]
-    signals, _ = score_signals(cfg, files, ai_reviewed, ai_open, protected_paths)
-    if signals[0].risk > 0:
-        add(f"Keep it under {size['low_lines']} lines changed (now {signals[0].measured})",
-            round(score - signals[0].points, 2))
+    signals, _ = score_signals(cfg, files, ai_reviewed, ai_open, protected_paths, recent=recent)
+    recent_lines = _weighted_lines(size, recent.files)[0] if recent and recent.prs else 0
+    if signals[0].risk > 0 and recent_lines < size["low_lines"]:
+        text = f"Keep it under {size['low_lines']} lines changed (now {signals[0].measured})"
+        if recent_lines:
+            text = (f"Keep it under {size['low_lines']} lines changed, counting the author's recently "
+                    f"auto-merged PRs (now {signals[0].measured})")
+        add(text, round(score - signals[0].points, 2), files)
 
     tips.sort(key=lambda t: t.saving, reverse=True)
     return tips[:limit]
