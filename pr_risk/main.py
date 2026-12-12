@@ -94,7 +94,7 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
     wait = cfg["ai_review"].get("wait_minutes") or 0
     if (wait and threads is not None and not result.ai_reviewed and not result.approvers
             and not pr.get("draft")
-            and ai_review_would_decide(cfg, pr, files, reviews, threads, protected, permissions, recent)):
+            and (result.ai_requirement or ai_review_would_decide(cfg, pr, files, reviews, threads, protected, permissions, recent)):
         reviews, threads = wait_for_ai_review(client, cfg, pr, number, wait, sleep)
         look_up_permissions(client, cfg, pr, reviews, permissions)
         result = evaluate(cfg, pr, files, reviews, threads, protected, permissions, recent)
