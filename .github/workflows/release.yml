@@ -63,5 +63,13 @@ jobs:
           git push -q -f origin "refs/tags/$major"
           echo "$major now points at $VERSION"
 
+      # Publishing to the Marketplace is only possible in the web UI: edit this release and tick
+      # "Publish this Action to the GitHub Marketplace". If the release was drafted there first
+      # (which also pushes the tag), leave it as it is.
       - name: Publish the release
-        run: gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+        run: |
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::Release $VERSION already exists; leaving it as it is."
+          else
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

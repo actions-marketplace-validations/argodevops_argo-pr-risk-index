@@ -3,6 +3,13 @@
 Versions follow [semantic versioning](https://semver.org). Repos pin `@v1` and get every 1.x
 release. See [Releasing](README.md#releasing) for what counts as major, minor and patch.
 
+## 1.0.1
+
+- Marketplace branding in `action.yml` (shield icon, orange).
+- The release workflow leaves a release that already exists alone, so a release drafted in the
+  web UI (to publish it to the Marketplace) doesn't fail the workflow.
+- README: the repo is public, so the "grant access" setup step is gone.
+
 ## 1.0.0
 
 First release.
