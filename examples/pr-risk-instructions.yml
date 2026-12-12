@@ -1,4 +1,4 @@
-# Copy to .github/pr-risk.yml and edit. Anything left out comes from
+# Copy to .github/pr-risk-instructions.yml and edit. Anything left out comes from
 # pr_risk/default-config.yml in argodevops/argo-pr-risk-index.
 
 version: 1
@@ -27,6 +27,9 @@ signals:
 
   validation:
     test_paths: ["tests/**", "**/*.test.*"]
+
+ai_review:
+  wait_minutes: 10          # wait for Copilot's review so a low-risk PR can pass without a re-run
 
 approvals:
   max_required: null

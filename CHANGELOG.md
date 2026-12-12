@@ -3,6 +3,16 @@
 Versions follow [semantic versioning](https://semver.org). Repos pin `@v1` and get every 1.x
 release. See [Releasing](README.md#releasing) for what counts as major, minor and patch.
 
+## 1.1.0
+
+- `ai_review.wait_minutes`: when a PR is in a tier that needs an AI review and Copilot hasn't
+  reviewed its latest commit, the run started by the push waits for the review (polling every
+  15 seconds) and scores with it. GitHub holds runs that Copilot's review triggers for approval,
+  so before this a low-risk PR wasn't re-scored after Copilot reviewed it. Off by default.
+- The config file is now `.github/pr-risk-instructions.yml`. `.github/pr-risk.yml` still works
+  when the new file doesn't exist; a PR adding or changing either counts as critical.
+- README: Copilot can leave an "Approve" review; it still never counts as an approval.
+
 ## 1.0.2
 
 - The action is now named `pr-risk-index` (its name on the Marketplace).

@@ -54,7 +54,7 @@ jobs:
         run: |
           python3 -m venv .venv && .venv/bin/pip install --quiet -r requirements.txt pytest
           .venv/bin/python -m pytest -q
-          .venv/bin/python -c "from pr_risk.config import load_config; load_config(open('examples/pr-risk.yml').read())"
+          .venv/bin/python -c "from pr_risk.config import load_config; load_config(open('examples/pr-risk-instructions.yml').read())"
 
       - name: Move the major tag
         run: |

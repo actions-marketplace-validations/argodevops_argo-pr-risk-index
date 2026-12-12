@@ -7,6 +7,9 @@ switches auto-merge on or off and sets the exit code.
 With PR_RISK_RESCORE=true (the `rescore` input, for `pull_request_review` events) it
 scores nothing itself: it re-runs the latest `pull_request_target` run of the scoring
 workflow, so the required check always comes from the base branch's workflow.
+
+GitHub holds runs that Copilot's own review triggers for approval, so with
+`ai_review.wait_minutes` the scoring run waits for the AI review instead.
 """
 
 from __future__ import annotations
@@ -20,10 +23,13 @@ from datetime import datetime, timedelta, timezone
 from .config import ConfigError, load_config
 from .github import GitHub, GitHubError
 from .report import MARKER, render, to_json
-from .scoring import Recent, evaluate, human_reviewers
+from .scoring import Recent, ai_review_state, evaluate, human_reviewers
 
 RESCORE_POLL_SECONDS = 10
 RESCORE_POLLS = 30
+AI_WAIT_POLL_SECONDS = 15
+# Without a config-path input, the first of these that exists on the base branch is the config.
+DEFAULT_CONFIG_PATHS = (".github/pr-risk-instructions.yml", ".github/pr-risk.yml")
 
 
 def log(msg: str) -> None:
@@ -41,13 +47,19 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
     number = pr_event["number"]
     if env.get("PR_RISK_RESCORE") == "true":
         return rescore(env, client, pr_event, sleep)
-    config_path = env.get("PR_RISK_CONFIG") or ".github/pr-risk.yml"
+    configured = env.get("PR_RISK_CONFIG")
+    candidates = [configured] if configured else list(DEFAULT_CONFIG_PATHS)
     workflow_path = env.get("PR_RISK_WORKFLOW_PATH", "")
 
     pr = client.pull(number)
     base_sha = pr["base"]["sha"]
-    text = client.file_text(config_path, base_sha)
-    source = f"`{config_path}` on the base branch" if text else "defaults (no config on the base branch)"
+    config_path, text = candidates[0], None
+    for path in candidates:
+        text = client.file_text(path, base_sha)
+        if text is not None:
+            config_path = path
+            break
+    source = f"`{config_path}` on the base branch" if text is not None else "defaults (no config on the base branch)"
     try:
         cfg = load_config(text)
     except ConfigError as exc:
@@ -71,17 +83,20 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
         log(f"::warning::Could not read review threads, so the AI review isn't counted: {exc}")
         threads = None
 
-    permissions = {}
-    for login in human_reviewers(cfg, pr, reviews):
-        try:
-            permissions[login] = client.permission(login)
-        except GitHubError as exc:
-            log(f"::warning::Could not read {login}'s permission, so their review isn't counted: {exc}")
-            permissions[login] = "none"
+    permissions: dict[str, str] = {}
+    look_up_permissions(client, cfg, pr, reviews, permissions)
     recent = recent_auto_merged(client, cfg, pr, now or datetime.now(timezone.utc))
 
-    protected = [p for p in (config_path, workflow_path) if p]
+    # Every default config name is protected: adding pr-risk-instructions.yml would replace pr-risk.yml.
+    protected = [p for p in (*candidates, workflow_path) if p]
     result = evaluate(cfg, pr, files, reviews, threads, protected, permissions, recent)
+
+    wait = cfg["ai_review"].get("wait_minutes") or 0
+    if (wait and threads is not None and result.ai_requirement and not result.ai_reviewed
+            and not result.approvers and not pr.get("draft")):
+        reviews, threads = wait_for_ai_review(client, cfg, pr, number, wait, sleep)
+        look_up_permissions(client, cfg, pr, reviews, permissions)
+        result = evaluate(cfg, pr, files, reviews, threads, protected, permissions, recent)
     body = render(result, cfg, source)
     summary = to_json(result)
     log(json.dumps(summary, indent=2))
@@ -118,6 +133,45 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
         log("::error::PR Risk Index: " + "; ".join(result.blockers))
         return 1
     return 0
+
+
+def look_up_permissions(client: GitHub, cfg: dict, pr: dict, reviews: list[dict], permissions: dict) -> None:
+    """Add the repo permission of each reviewer not already in `permissions`."""
+    for login in human_reviewers(cfg, pr, reviews):
+        if login in permissions:
+            continue
+        try:
+            permissions[login] = client.permission(login)
+        except GitHubError as exc:
+            log(f"::warning::Could not read {login}'s permission, so their review isn't counted: {exc}")
+            permissions[login] = "none"
+
+
+def wait_for_ai_review(client: GitHub, cfg: dict, pr: dict, number: int, minutes: float,
+                       sleep) -> tuple[list[dict], list[dict] | None]:
+    """Poll until the AI reviewer has reviewed the PR's latest commit, for up to `minutes`.
+
+    Runs that Copilot's review triggers are held for approval, so instead the run started
+    by the push waits for the review. Returns the latest reviews and review threads.
+    """
+    head = (pr.get("head") or {}).get("sha", "")[:7]
+    log(f"Waiting up to {minutes:g} min for the AI review of {head} (ai_review.wait_minutes).")
+    reviews: list[dict] = []
+    for _ in range(max(1, round(minutes * 60 / AI_WAIT_POLL_SECONDS))):
+        sleep(AI_WAIT_POLL_SECONDS)
+        reviews = client.reviews(number)
+        if ai_review_state(cfg, pr, reviews, [])[0]:
+            log("AI review arrived.")
+            break
+    else:
+        log(f"::notice::No AI review of {head} after {minutes:g} min; scoring without it. "
+            "Re-run this check once it has reviewed.")
+    try:
+        threads = client.review_threads(number)
+    except GitHubError as exc:
+        log(f"::warning::Could not read review threads, so the AI review isn't counted: {exc}")
+        threads = None
+    return reviews, threads
 
 
 def switch_off_own_auto_merge(pr: dict, merge_client: GitHub, reason: str) -> None:

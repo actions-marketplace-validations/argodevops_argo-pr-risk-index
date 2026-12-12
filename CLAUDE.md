@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A composite GitHub Action (`action.yml`) that scores a PR 0–100 for risk from five weighted signals, posts a breakdown comment, sets a `risk:*` label, and in `enforce` mode fails the check until the tier's approval/AI-review requirements are met and switches on auto-merge for low tiers. Each consuming repo configures it with `.github/pr-risk.yml`; README.md is the user-facing spec and should be kept in step with behaviour changes.
+A composite GitHub Action (`action.yml`) that scores a PR 0–100 for risk from five weighted signals, posts a breakdown comment, sets a `risk:*` label, and in `enforce` mode fails the check until the tier's approval/AI-review requirements are met and switches on auto-merge for low tiers. Each consuming repo configures it with `.github/pr-risk-instructions.yml` (falling back to `.github/pr-risk.yml`); README.md is the user-facing spec and should be kept in step with behaviour changes.
 
 ## Commands
 
@@ -14,7 +14,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
 .venv/bin/python -m pytest -q tests/test_scoring.py::test_glob  # one test
 .venv/bin/python -m pytest -q -k approvals                      # by name
 # CI also checks the example config still loads:
-.venv/bin/python -c "from pr_risk.config import load_config; load_config(open('examples/pr-risk.yml').read())"
+.venv/bin/python -c "from pr_risk.config import load_config; load_config(open('examples/pr-risk-instructions.yml').read())"
 ```
 
 The only runtime dependency is PyYAML; there is no linter or build step.
@@ -23,7 +23,7 @@ The only runtime dependency is PyYAML; there is no linter or build step.
 
 Flow (`pr_risk/main.py: run`): read the event → fetch the PR → load config **from the PR's base SHA** (so a PR can't loosen its own rules) → fetch files, reviews, review threads, each reviewer's repo permission, and the author's recently auto-merged PRs → `scoring.evaluate` → `report.render` → write step summary / `GITHUB_OUTPUT` → upsert comment (found by `report.MARKER`) → swap risk label → switch auto-merge on, or off if this action switched it on and the PR no longer qualifies → exit 1 if `enforce` and not satisfied.
 
-Two workflows in a consuming repo (`examples/`): the scoring one runs on `pull_request_target` so the required `pr-risk` check always comes from the base branch's workflow file; the re-score one runs on `pull_request_review` with `rescore: true`, which makes `run` skip scoring and instead re-run the latest `pull_request_target` run (`main.rescore`). Never add a checkout of PR code, and never let a review-triggered job produce the `pr-risk` check.
+Two workflows in a consuming repo (`examples/`): the scoring one runs on `pull_request_target` so the required `pr-risk` check always comes from the base branch's workflow file; the re-score one runs on `pull_request_review` with `rescore: true`, which makes `run` skip scoring and instead re-run the latest `pull_request_target` run (`main.rescore`). Never add a checkout of PR code, and never let a review-triggered job produce the `pr-risk` check (nor put both triggers in one workflow file: a skipped `pr-risk` job reports a "skipped" check, which counts as passing). GitHub holds runs that Copilot's review triggers for approval, so `ai_review.wait_minutes` makes the scoring run poll for Copilot's review instead (`main.wait_for_ai_review`).
 
 - `scoring.py` is pure (no network); all logic worth testing lives here. Anything that needs the API (permissions, recent PRs) is fetched in `main.py` and passed in. `score_signals` computes the five signals and the weighted score; `evaluate` adds tier selection (score tier raised to `critical_files.min_tier` via `tier_for`), the `force_review_label` override, approval counting, blockers and auto-merge eligibility. The "how to lower this score" tips (`lower_score_tips`) work by **re-running `score_signals` on a modified file list / AI state**, so any new signal or option must behave correctly when re-scored on a subset of files.
 - `config.py` merges the repo YAML over `default-config.yml`. Merge is shallow per section: `signals.<name>` and `ai_review`/`approvals`/`auto_merge`/`overrides` are `dict.update`d, everything else (including `tiers`) is replaced wholesale. So a repo's `paths` map **replaces** the default map rather than adding to it. New options need a default in `default-config.yml` (which doubles as the documented reference) and validation in `validate`.

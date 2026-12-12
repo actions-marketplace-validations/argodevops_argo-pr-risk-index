@@ -1,5 +1,5 @@
 name: pr-risk-index
-description: Scores a pull request 0-100 from the repo's .github/pr-risk.yml.
+description: Scores a pull request 0-100 from the repo's .github/pr-risk-instructions.yml.
 
 branding:
   icon: shield
@@ -17,9 +17,11 @@ inputs:
     required: false
     default: ""
   config-path:
-    description: Path of the config file, read from the PR's base branch.
+    description: >
+      Path of the config file, read from the PR's base branch. Empty: .github/pr-risk-instructions.yml,
+      or .github/pr-risk.yml if that doesn't exist.
     required: false
-    default: .github/pr-risk.yml
+    default: ""
   workflow-path:
     description: >
       Path of the scoring workflow. A PR changing it counts as critical (with protect_config), and
