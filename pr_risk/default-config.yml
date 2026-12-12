@@ -35,7 +35,7 @@ signals:
   critical_files:
     weight: 0.30
     default: 0            # % for a file matching no pattern
-    paths:                # highest matching % across the PR's files
+    paths:                # first matching pattern wins per file; the PR scores its riskiest file
       ".github/**": 90
       "**/Dockerfile": 60
       "**/*.tf": 70
@@ -45,7 +45,7 @@ signals:
   deploy_blast_radius:
     weight: 0.15
     default: 50
-    paths:
+    paths:                # first match wins: put specific paths before broad ones
       "**/*.md": 0
       "docs/**": 0
       "**/LICENSE": 0

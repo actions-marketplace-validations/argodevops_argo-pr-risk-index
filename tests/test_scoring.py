@@ -72,8 +72,8 @@ def test_size_ignores_lockfiles():
     assert r.signals[1].measured == "1 files"
 
 
-def test_critical_file_takes_highest_match_and_lists_files():
-    cfg = load_config('version: 1\nsignals:\n  critical_files:\n    paths: {"tf/**": 70, "tf/modules/proxy/**": 100}\n')
+def test_critical_file_first_match_wins_and_lists_files():
+    cfg = load_config('version: 1\nsignals:\n  critical_files:\n    paths: {"tf/modules/proxy/**": 100, "tf/**": 70}\n')
     r = evaluate(cfg, pr(), [f("tf/modules/proxy/main.tf"), f("tf/main.tf")], [], [])
     crit = r.signals[2]
     assert crit.risk == 1.0
@@ -230,3 +230,14 @@ def test_repo_paths_replace_default_paths():
 def test_invalid_configs(text, msg):
     with pytest.raises(ConfigError, match=msg):
         load_config(text)
+
+
+def test_first_matching_pattern_wins_so_tests_can_be_exempt():
+    cfg = load_config('version: 1\nsignals:\n  deploy_blast_radius:\n    default: 30\n'
+                      '    paths: {"app/tests/**": 0, "app/**": 70}\n')
+    assert evaluate(cfg, pr(), [f("app/tests/test_x.py")], [], []).signals[3].risk == 0
+    assert evaluate(cfg, pr(), [f("app/main.py")], [], []).signals[3].risk == 0.7
+    assert evaluate(cfg, pr(), [f("other.txt")], [], []).signals[3].risk == 0.3
+    # broad pattern listed first shadows the specific one
+    shadowed = load_config('version: 1\nsignals:\n  deploy_blast_radius:\n    paths: {"app/**": 70, "app/tests/**": 0}\n')
+    assert evaluate(shadowed, pr(), [f("app/tests/test_x.py")], [], []).signals[3].risk == 0.7

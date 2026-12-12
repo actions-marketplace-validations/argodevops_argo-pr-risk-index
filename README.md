@@ -18,8 +18,8 @@ Each is scored 0–100% and weighted; the weighted total is the score.
 | --- | ---: | --- |
 | `size` | 0.20 | Lines added + deleted (log scale between `low_lines` and `high_lines`), lockfiles etc. ignored |
 | `surface_area` | 0.15 | Files changed, and how many top-level `areas` are touched |
-| `critical_files` | 0.30 | Highest % of any changed file, from the repo's `paths` map (auth, infra, money, CI) |
-| `deploy_blast_radius` | 0.15 | Highest % of any changed file: what a merge actually deploys |
+| `critical_files` | 0.30 | Highest % of any changed file, from the repo's `paths` map (auth, infra, money, CI). Per file, the first matching pattern wins |
+| `deploy_blast_radius` | 0.15 | Highest % of any changed file: what a merge actually deploys. Per file, the first matching pattern wins |
 | `validation` | 0.20 | Starts at `baseline`; tests changed with the code lowers it, a clean AI review lowers it, each open AI review thread raises it. 0 when no code changed |
 
 Weights are relative, so they don't have to add up to 1.
@@ -96,6 +96,7 @@ The most used options:
 
 - **`signals.critical_files.paths` and `signals.deploy_blast_radius.paths`:** map a glob to a %.
   - In globs, `**/` matches any folders (or none), `**` matches anything, and `*` matches within one folder.
+  - **For each file, the first pattern that matches wins**, so list specific paths before broad ones (e.g. `"app/tests/**": 0` before `"app/**": 70`). The PR then scores its riskiest file.
   - A repo's map replaces the default map; it doesn't add to it.
   - Renamed files match on both their old and new names.
 - **`signals.validation.test_paths` and `non_code_paths`:** which changed files count as tests, and which need no tests at all.

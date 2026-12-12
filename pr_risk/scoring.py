@@ -118,18 +118,25 @@ def surface_signal(cfg: dict, files: list[dict]) -> Signal:
     return Signal("surface_area", "Surface area", s["weight"], _clamp(max(file_risk, area_risk)), measured, notes)
 
 
+def path_pct(settings: dict, name: str) -> float | None:
+    """% of the first pattern (in config order) matching this path, or None."""
+    for pattern, value in (settings.get("paths") or {}).items():
+        if glob_regex(pattern).match(name):
+            return value
+    return None
+
+
 def _path_score(settings: dict, files: list[dict]) -> tuple[float, list[str]]:
-    """Highest % across files; returns (risk 0..1, top files)."""
-    paths = settings.get("paths") or {}
+    """Highest per-file % across the PR; returns (risk 0..1, top files).
+
+    Per file the FIRST matching pattern wins, so list specific paths (tests, docs)
+    before broad ones. A renamed file takes the higher of its old and new names.
+    """
     default = settings.get("default", 0)
     best, top = 0.0, []
     for f in files:
-        pct = None
-        for name in file_names(f):
-            for pattern, value in paths.items():
-                if glob_regex(pattern).match(name):
-                    pct = value if pct is None else max(pct, value)
-        pct = default if pct is None else pct
+        found = [p for p in (path_pct(settings, n) for n in file_names(f)) if p is not None]
+        pct = max(found) if found else default
         if pct > best:
             best, top = pct, [f["filename"]]
         elif pct == best and pct > 0:

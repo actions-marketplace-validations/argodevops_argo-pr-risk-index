@@ -17,11 +17,11 @@ signals:
 
   deploy_blast_radius:
     default: 50
-    paths:
-      "infra/**": 100
-      "src/**": 70
+    paths:                  # first match wins: specific before broad
       "**/*.md": 0
       "docs/**": 0
+      "infra/**": 100
+      "src/**": 70
 
   validation:
     test_paths: ["tests/**", "**/*.test.*"]
