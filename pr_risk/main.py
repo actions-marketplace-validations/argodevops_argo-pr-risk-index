@@ -92,8 +92,9 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
     result = evaluate(cfg, pr, files, reviews, threads, protected, permissions, recent)
 
     wait = cfg["ai_review"].get("wait_minutes") or 0
-    if (wait and threads is not None and result.ai_requirement and not result.ai_reviewed
-            and not result.approvers and not pr.get("draft")):
+    if (wait and threads is not None and not result.ai_reviewed and not result.approvers
+            and not pr.get("draft")
+            and ai_review_would_decide(cfg, pr, files, reviews, threads, protected, permissions, recent)):
         reviews, threads = wait_for_ai_review(client, cfg, pr, number, wait, sleep)
         look_up_permissions(client, cfg, pr, reviews, permissions)
         result = evaluate(cfg, pr, files, reviews, threads, protected, permissions, recent)
@@ -133,6 +134,22 @@ def run(env: dict, client: GitHub, merge_client: GitHub | None,
         log("::error::PR Risk Index: " + "; ".join(result.blockers))
         return 1
     return 0
+
+
+def ai_review_would_decide(cfg: dict, pr: dict, files: list[dict], reviews: list[dict],
+                           threads: list[dict], protected: list[str], permissions: dict,
+                           recent: Recent | None) -> bool:
+    """Whether a clean AI review of the latest commit would put the PR in a tier that needs one.
+
+    Before the AI review, a small PR often sits just above the AI-review tier (no clean-review
+    credit yet), so this asks the best case rather than the current tier.
+    """
+    head = (pr.get("head") or {}).get("sha")
+    reviewer = (cfg["ai_review"].get("reviewers") or ["copilot-pull-request-reviewer"])[0]
+    clean = {"user": {"login": reviewer, "type": "Bot"}, "state": "COMMENTED", "commit_id": head,
+             "submitted_at": "9999-12-31T00:00:00Z"}
+    best = evaluate(cfg, pr, files, reviews + [clean], threads, protected, permissions, recent)
+    return best.ai_requirement
 
 
 def look_up_permissions(client: GitHub, cfg: dict, pr: dict, reviews: list[dict], permissions: dict) -> None:
