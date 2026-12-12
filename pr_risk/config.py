@@ -76,6 +76,14 @@ def validate(cfg: dict) -> None:
         raise ConfigError("signals.size.scale must be 'log' or 'linear'")
     if not 0 < size["low_lines"] < size["high_lines"]:
         raise ConfigError("signals.size needs 0 < low_lines < high_lines")
+    dw = size.get("deletion_weight", 1)
+    if not isinstance(dw, (int, float)) or not 0 <= dw <= 1:
+        raise ConfigError("signals.size.deletion_weight must be between 0 and 1")
+    hours = size.get("recent_window_hours", 0)
+    if not isinstance(hours, (int, float)) or hours < 0:
+        raise ConfigError("signals.size.recent_window_hours must be a number >= 0")
+    if not isinstance(cfg["signals"]["validation"].get("match_tests", True), bool):
+        raise ConfigError("signals.validation.match_tests must be true or false")
     if cfg["signals"]["surface_area"]["high_files"] < 2:
         raise ConfigError("signals.surface_area.high_files must be at least 2")
     for name in ("critical_files", "deploy_blast_radius"):
@@ -104,6 +112,19 @@ def validate(cfg: dict) -> None:
         tier.setdefault("label", f"risk:{tier['name']}")
     if last < 100:
         raise ConfigError("the last tier's max must be 100")
+    names = [t["name"] for t in tiers]
+    if len(set(names)) != len(names):
+        raise ConfigError("tier names must be unique")
+    floors = cfg["signals"]["critical_files"].get("min_tier") or {}
+    if not isinstance(floors, dict):
+        raise ConfigError("signals.critical_files.min_tier must map a glob to a tier name")
+    for pattern, name in floors.items():
+        if name not in names:
+            raise ConfigError(f"signals.critical_files.min_tier: '{pattern}' names unknown tier '{name}' "
+                              f"(tiers: {', '.join(names)})")
+
+    if cfg["approvals"].get("required_permission", "write") not in ("write", "admin"):
+        raise ConfigError("approvals.required_permission must be write or admin")
 
     if cfg["auto_merge"].get("method") not in ("merge", "squash", "rebase"):
         raise ConfigError("auto_merge.method must be merge, squash or rebase")

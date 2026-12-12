@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -9,7 +10,8 @@ from pr_risk.report import MARKER
 
 class FakeGitHub:
     def __init__(self, config=None, files=None, reviews=None, threads=None, labels=(), auto_merge=None,
-                 threads_error=False):
+                 threads_error=False, permissions=None, recent=None, pr_files=None, login="merge-app[bot]",
+                 runs=None):
         self.config = config
         self._files = files or [{"filename": "README.md", "additions": 3, "deletions": 0}]
         self._reviews = reviews or []
@@ -21,6 +23,14 @@ class FakeGitHub:
         self.label_calls = []
         self.auto_merge_calls = []
         self.config_refs = []
+        self._permissions = permissions or {}
+        self._recent = recent or []
+        self._pr_files = pr_files or {}
+        self.login = login
+        self.runs = list(runs or [])     # successive workflow_runs() answers
+        self.disable_calls = []
+        self.reruns = []
+        self.searches = []
 
     def pull(self, number):
         return {"number": number, "node_id": "PR_1", "user": {"login": "alice"}, "draft": False,
@@ -32,7 +42,7 @@ class FakeGitHub:
         return self.config
 
     def files(self, number):
-        return self._files
+        return self._pr_files.get(number, self._files) if number != 7 else self._files
 
     def reviews(self, number):
         return self._reviews
@@ -50,6 +60,29 @@ class FakeGitHub:
 
     def enable_auto_merge(self, node_id, method):
         self.auto_merge_calls.append((node_id, method))
+
+    def disable_auto_merge(self, node_id):
+        self.disable_calls.append(node_id)
+
+    def viewer_login(self):
+        return self.login
+
+    def permission(self, login):
+        value = self._permissions.get(login, "none")
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def recent_merged_prs(self, author, since):
+        self.searches.append((author, since))
+        return self._recent
+
+    def workflow_runs(self, workflow_file, head_sha, event):
+        self.searches.append((workflow_file, head_sha, event))
+        return self.runs.pop(0) if len(self.runs) > 1 else (self.runs[0] if self.runs else [])
+
+    def rerun(self, run_id):
+        self.reruns.append(run_id)
 
 
 @pytest.fixture
@@ -100,10 +133,13 @@ def test_does_not_re_enable_auto_merge(env):
     assert merge.auto_merge_calls == []
 
 
-def test_mode_input_overrides_config(env):
-    gh = FakeGitHub(files=[{"filename": "src/a.py", "additions": 900, "deletions": 0}])
-    assert run({**env, "PR_RISK_MODE": "enforce"}, gh, None) == 1
-    assert run({**env, "PR_RISK_MODE": "nope"}, gh, None) == 1
+def test_mode_input_can_only_tighten(env, capsys):
+    big = [{"filename": "src/a.py", "additions": 900, "deletions": 0}]
+    assert run({**env, "PR_RISK_MODE": "enforce"}, FakeGitHub(files=big), None) == 1
+    assert run({**env, "PR_RISK_MODE": "nope"}, FakeGitHub(files=big), None) == 1
+    enforced = FakeGitHub(config="version: 1\nmode: enforce\n", files=big)
+    assert run({**env, "PR_RISK_MODE": "advisory"}, enforced, None) == 1
+    assert "can only make the check stricter" in capsys.readouterr().out
 
 
 def test_invalid_config_fails(env, capsys):
@@ -113,7 +149,7 @@ def test_invalid_config_fails(env, capsys):
 
 def test_thread_errors_are_a_warning(env, capsys):
     assert run(env, FakeGitHub(threads_error=True), None) == 0
-    assert "Could not read review threads" in capsys.readouterr().out
+    assert "Could not read review threads, so the AI review isn't counted" in capsys.readouterr().out
 
 
 def test_non_pr_event_is_ignored(tmp_path):
@@ -144,4 +180,111 @@ def test_comment_lists_tips(env):
     gh = FakeGitHub(files=[{"filename": "src/a.py", "additions": 300, "deletions": 0}])
     run(env, gh, None)
     assert "How to lower this score" in gh.comments[0]
-    assert "Add or update tests alongside the code" in gh.comments[0]
+    assert "Add or update tests for `src/a.py`" in gh.comments[0]
+
+
+# ---------------------------------------------------------------- approvals by permission
+
+MEDIUM = [{"filename": "src/a.py", "additions": 400, "deletions": 0}]
+
+
+def approval(login):
+    return {"user": {"login": login, "type": "User"}, "state": "APPROVED", "author_association": "MEMBER",
+            "submitted_at": "2026-01-01T00:00:00Z", "commit_id": "head"}
+
+
+def test_approvals_need_write_permission(env, capsys):
+    cfg = "version: 1\nmode: enforce\n"
+    reviews = [approval("bob")]
+    assert run(env, FakeGitHub(config=cfg, files=MEDIUM, reviews=reviews, permissions={"bob": "read"}), None) == 1
+    assert run(env, FakeGitHub(config=cfg, files=MEDIUM, reviews=reviews, permissions={"bob": "write"}), None) == 0
+    broken = FakeGitHub(config=cfg, files=MEDIUM, reviews=reviews,
+                        permissions={"bob": GitHubError(500, "boom")})
+    assert run(env, broken, None) == 1
+    assert "Could not read bob's permission" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- auto-merge switched off
+
+def test_switches_off_its_own_auto_merge_when_no_longer_eligible(env, capsys):
+    mine = {"enabled_by": {"login": "merge-app[bot]"}, "merge_method": "squash"}
+    gh = FakeGitHub(config="version: 1\nmode: enforce\n", files=MEDIUM, reviews=[approval("bob")],
+                    permissions={"bob": "write"}, auto_merge=mine)
+    merge = FakeGitHub()
+    assert run(env, gh, merge) == 0          # medium tier, approved: passes...
+    assert merge.disable_calls == ["PR_1"]   # ...but a person has to merge it
+    assert "Auto-merge switched off" in capsys.readouterr().out
+
+
+def test_leaves_auto_merge_a_person_switched_on(env):
+    theirs = {"enabled_by": {"login": "bob"}, "merge_method": "squash"}
+    gh = FakeGitHub(config="version: 1\nmode: enforce\n", files=MEDIUM, auto_merge=theirs)
+    merge = FakeGitHub()
+    run(env, gh, merge)
+    assert merge.disable_calls == []
+
+
+def test_keeps_auto_merge_while_eligible(env):
+    mine = {"enabled_by": {"login": "merge-app[bot]"}, "merge_method": "squash"}
+    merge = FakeGitHub()
+    run(env, FakeGitHub(config="version: 1\nmode: enforce\n", auto_merge=mine), merge)
+    assert merge.disable_calls == [] and merge.auto_merge_calls == []
+
+
+# ---------------------------------------------------------------- recent auto-merged PRs
+
+def test_recent_auto_merged_prs_by_the_author_count(env):
+    recent = [{"number": 1, "labels": [{"name": "risk:low"}]},
+              {"number": 2, "labels": [{"name": "risk:medium"}]},   # a person reviewed it: not counted
+              {"number": 7, "labels": [{"name": "risk:low"}]}]      # this PR
+    gh = FakeGitHub(files=[{"filename": "src/a.py", "additions": 40, "deletions": 0}], recent=recent,
+                    pr_files={1: [{"filename": "src/b.py", "additions": 200, "deletions": 0}],
+                              2: [{"filename": "src/c.py", "additions": 900, "deletions": 0}]})
+    run(env, gh, None, now=datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc))
+    assert gh.searches == [("alice", "2026-12-11T12:00:00Z")]
+    assert "40 lines + 200 recent" in gh.comments[0]
+
+
+def test_recent_window_can_be_switched_off(env):
+    gh = FakeGitHub(config="version: 1\nsignals:\n  size: {recent_window_hours: 0}\n")
+    run(env, gh, None)
+    assert gh.searches == []
+
+
+# ---------------------------------------------------------------- rescore on review
+
+@pytest.fixture
+def review_env(env, tmp_path):
+    event = tmp_path / "review.json"
+    event.write_text(json.dumps({"pull_request": {"number": 7, "head": {"sha": "abc1234def"}}}))
+    return {**env, "GITHUB_EVENT_PATH": str(event), "PR_RISK_RESCORE": "true",
+            "PR_RISK_WORKFLOW_PATH": ".github/workflows/pr-risk.yml"}
+
+
+def test_rescore_reruns_the_trusted_run(review_env):
+    gh = FakeGitHub(runs=[[{"id": 42, "status": "completed"}, {"id": 41, "status": "completed"}]])
+    assert run(review_env, gh, None) == 0
+    assert gh.searches == [("pr-risk.yml", "abc1234def", "pull_request_target")]
+    assert gh.reruns == [42]
+    assert gh.comments == []                      # scores nothing itself
+
+
+def test_rescore_waits_for_a_running_run(review_env):
+    gh = FakeGitHub(runs=[[{"id": 42, "status": "in_progress"}], [{"id": 42, "status": "completed"}]])
+    waits = []
+    assert run(review_env, gh, None, sleep=waits.append) == 0
+    assert gh.reruns == [42] and len(waits) == 1
+
+
+def test_rescore_without_a_trusted_run_warns(review_env, capsys):
+    assert run(review_env, FakeGitHub(runs=[]), None) == 0
+    assert "No pull_request_target run" in capsys.readouterr().out
+
+
+def test_rescore_error_fails(review_env, capsys):
+    gh = FakeGitHub(runs=[[{"id": 42, "status": "completed"}]])
+    def boom(run_id):
+        raise GitHubError(403, "Resource not accessible by integration")
+    gh.rerun = boom
+    assert run(review_env, gh, None) == 1
+    assert "actions: write" in capsys.readouterr().out

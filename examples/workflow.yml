@@ -1,11 +1,13 @@
 # Copy to .github/workflows/pr-risk.yml
+#
+# pull_request_target runs this file as it is on the base branch, so a PR can't edit the
+# workflow that judges it. That is safe here because nothing checks out or runs the PR's
+# code: the action reads the PR through the API only. Don't add a checkout step.
 name: PR Risk Index
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
-  pull_request_review:
-    types: [submitted, dismissed]
 
 permissions:
   contents: read
@@ -20,6 +22,6 @@ jobs:
   pr-risk:
     runs-on: ubuntu-latest
     steps:
-      - uses: argodevops/internal-pr-risk-index@v1
+      - uses: argodevops/argo-pr-risk-index@v1
         # with:
         #   merge-token: ${{ steps.app-token.outputs.token }}   # only for auto-merge in enforce mode

@@ -1,5 +1,5 @@
 # Copy to .github/pr-risk.yml and edit. Anything left out comes from
-# pr_risk/default-config.yml in argodevops/internal-pr-risk-index.
+# pr_risk/default-config.yml in argodevops/argo-pr-risk-index.
 
 version: 1
 mode: advisory
@@ -14,6 +14,8 @@ signals:
       ".github/workflows/**": 90
       "infra/**": 70
       "**/migrations/**": 80
+    min_tier:               # at least this tier, whatever the score; first match wins
+      "src/auth/**": high
 
   deploy_blast_radius:
     default: 50

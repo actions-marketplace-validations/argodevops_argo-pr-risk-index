@@ -1,13 +1,23 @@
 import pytest
 
 from pr_risk.config import ConfigError, load_config
-from pr_risk.scoring import evaluate, glob_regex, pick_tier
+from pr_risk.scoring import Recent, glob_regex, pick_tier, substantive, subject_of_test
+from pr_risk.scoring import evaluate as _evaluate
+
+# Repo permission of each reviewer, as main.py would look it up.
+PERMS = {"alice": "write", "bob": "write", "carol": "write", "eve": "read"}
 
 
-def f(name, add=10, dele=0, prev=None):
+def evaluate(*args, permissions=None, **kwargs):
+    return _evaluate(*args, permissions=PERMS if permissions is None else permissions, **kwargs)
+
+
+def f(name, add=10, dele=0, prev=None, patch=None):
     d = {"filename": name, "additions": add, "deletions": dele}
     if prev:
         d["previous_filename"] = prev
+    if patch is not None:
+        d["patch"] = patch
     return d
 
 
@@ -157,10 +167,22 @@ def test_medium_needs_one_eligible_approval():
     assert r.tier["name"] == "medium" and not r.satisfied
     ok = evaluate(enforce(), pr(), files, [review("bob", "APPROVED")], [])
     assert ok.satisfied and not ok.auto_merge_eligible
-    # author, outsiders, bots and the AI don't count
-    ignored = [review("alice", "APPROVED"), review("eve", "APPROVED", assoc="CONTRIBUTOR"),
+    # the author, people without write access, bots and the AI don't count
+    ignored = [review("alice", "APPROVED"), review("eve", "APPROVED"), review("mallory", "APPROVED"),
                review("dependabot[bot]", "APPROVED", type_="Bot"), COPILOT]
     assert not evaluate(enforce(), pr(), files, ignored, []).satisfied
+
+
+def test_approvals_count_by_repo_permission_not_association():
+    files = [f("src/a.py", 400)]
+    # an org MEMBER with read access doesn't count; an outside collaborator with write does
+    member_read = review("eve", "APPROVED", assoc="MEMBER")
+    outside_write = review("olga", "APPROVED", assoc="COLLABORATOR")
+    assert not evaluate(enforce(), pr(), files, [member_read], []).satisfied
+    assert evaluate(enforce(), pr(), files, [outside_write], [], permissions={"olga": "write"}).satisfied
+    admins_only = enforce("approvals: {required_permission: admin}\n")
+    assert not evaluate(admins_only, pr(), files, [outside_write], [], permissions={"olga": "write"}).satisfied
+    assert evaluate(admins_only, pr(), files, [outside_write], [], permissions={"olga": "admin"}).satisfied
 
 
 def test_latest_review_per_person_wins_and_changes_requested_blocks():
@@ -260,7 +282,7 @@ def test_tips_suggest_splitting_out_the_critical_file():
 def test_tips_for_missing_tests_and_ai_review():
     r = evaluate(load_config(None), pr(), [f("src/a.py", 200)], [], [])
     texts = tip_texts(r)
-    assert "Add or update tests alongside the code" in texts
+    assert "Add or update tests for `src/a.py`" in texts
     assert any(t.startswith("Get a clean AI review") for t in texts)
     for t in r.tips:
         assert abs(r.score - t.saving - t.new_score) < 0.02
@@ -279,3 +301,145 @@ def test_tips_suggest_splitting_out_docs():
 
 def test_no_tips_for_a_trivial_pr():
     assert evaluate(load_config(None), pr(), [f("README.md", 3)], [], []).tips == []
+
+
+# ---------------------------------------------------------------- min_tier (critical files set a floor)
+
+AUTH_FLOOR = 'version: 1\nmode: enforce\nsignals:\n  critical_files:\n    paths: {"src/auth/**": 100}\n' \
+             '    min_tier: {"src/auth/tests/**": none, "src/auth/**": high}\n'
+
+
+def test_min_tier_raises_a_small_critical_change():
+    cfg = load_config(AUTH_FLOOR)
+    files = [f("src/auth/login.py", 5), f("tests/test_login.py", 5)]
+    r = evaluate(cfg, pr(), files, [COPILOT], [])
+    assert r.score <= 60                       # the score alone would say medium
+    assert r.tier["name"] == "high" and r.approvals_needed == 2
+    assert r.raised_by == ["src/auth/login.py"]
+
+
+def test_min_tier_first_match_wins_and_never_lowers():
+    cfg = load_config(AUTH_FLOOR)
+    exempt = evaluate(cfg, pr(), [f("src/auth/tests/test_x.py")], [], [])
+    assert exempt.raised_by == [] and exempt.tier == pick_tier(cfg, exempt.score)
+    big = evaluate(load_config(AUTH_FLOOR.replace("high", "low")), pr(),
+                   [f("src/auth/a.py", 3000)] + [f(f"src/{i}.py") for i in range(30)], [], [])
+    assert big.tier["name"] == "high" and big.raised_by == []
+
+
+def test_min_tier_must_name_a_tier():
+    with pytest.raises(ConfigError, match="unknown tier 'urgent'"):
+        load_config('version: 1\nsignals:\n  critical_files:\n    min_tier: {"a/**": urgent}\n')
+
+
+def test_split_tip_reports_the_floor():
+    cfg = load_config(AUTH_FLOOR)
+    r = evaluate(cfg, pr(), [f("src/auth/login.py", 30), f("src/ui/page.py", 300)], [], [])
+    split = next(t for t in r.tips if t.text.startswith("Move `src/auth/login.py`"))
+    assert "high)" in split.text and split.new_tier != "high"
+    assert all(t.new_tier == "high" for t in r.tips if t is not split)
+
+
+# ---------------------------------------------------------------- which tests count
+
+@pytest.mark.parametrize("path,subject", [
+    ("tests/test_scoring.py", "scoring"), ("pkg/foo_test.go", "foo"), ("src/FooTest.java", "foo"),
+    ("src/FooTests.cs", "foo"), ("web/Button.test.tsx", "button"), ("spec/foo_spec.rb", "foo"),
+    ("tests/test_contest.py", "contest"), ("src/contest.test.js", "contest"),
+])
+def test_subject_of_test(path, subject):
+    assert subject_of_test(path) == subject
+
+
+def test_only_tests_named_after_the_code_count():
+    cfg = load_config(None)
+    unrelated = evaluate(cfg, pr(), [f("src/billing.py"), f("tests/test_search.py")], [], [])
+    assert unrelated.signals[4].risk == 0.5
+    assert "none named after" in unrelated.signals[4].notes[0]
+    half = evaluate(cfg, pr(), [f("src/billing.py"), f("src/search.py"), f("tests/test_search.py")], [], [])
+    assert half.signals[4].risk == 0.35          # 50 - 30 * 1/2
+    by_folder = evaluate(cfg, pr(), [f("src/auth/login.py"), f("tests/test_auth.py")], [], [])
+    assert by_folder.signals[4].risk == 0.2
+
+
+def test_match_tests_off_counts_any_test():
+    cfg = load_config("version: 1\nsignals:\n  validation: {match_tests: false}\n")
+    assert evaluate(cfg, pr(), [f("src/billing.py"), f("tests/test_search.py")], [], []).signals[4].risk == 0.2
+
+
+def test_whitespace_only_test_changes_dont_count():
+    reindent = "@@ -1,2 +1,2 @@\n-def test_a():\n-    assert a()\n+def test_a():\n+        assert a()\n+\n"
+    assert not substantive(f("tests/test_a.py", 3, 2, patch=reindent))
+    real = "@@ -1,2 +1,3 @@\n def test_a():\n     assert a()\n+    assert a(2) == 4\n"
+    assert substantive(f("tests/test_a.py", 1, patch=real))
+    assert not substantive(f("tests/test_a.py", 0, 5, patch="@@ -1 +0,0 @@\n-def test_a(): pass\n"))
+    cfg = load_config(None)
+    r = evaluate(cfg, pr(), [f("src/a.py"), f("tests/test_a.py", 3, 2, patch=reindent)], [], [])
+    assert r.signals[4].risk == 0.5 and r.signals[4].notes[0] == "no tests changed"
+
+
+# ---------------------------------------------------------------- size: deletions and recent PRs
+
+def test_deletions_count_less_than_additions():
+    cfg = load_config(None)
+    r = evaluate(cfg, pr(), [f("src/old.py", 0, 400)], [], [])
+    assert r.signals[0].measured == "100 lines"
+    assert "deletions count 25%" in r.signals[0].notes[0]
+    full = load_config("version: 1\nsignals:\n  size: {deletion_weight: 1}\n")
+    assert evaluate(full, pr(), [f("src/old.py", 0, 400)], [], []).signals[0].measured == "400 lines"
+
+
+def test_recent_auto_merged_prs_count_towards_size():
+    cfg = enforce()
+    files = [f("src/a.py", 40), f("tests/test_a.py", 20)]
+    alone = evaluate(cfg, pr(), files, [COPILOT], [])
+    assert alone.tier["name"] == "low" and alone.auto_merge_eligible
+    recent = Recent(prs=3, files=[f("src/b.py", 150), f("src/c.py", 150), f("package-lock.json", 5000)])
+    split = evaluate(cfg, pr(), files, [COPILOT], [], recent=recent)
+    assert split.signals[0].measured == "60 lines + 300 recent"
+    assert "3 PR(s) by the same author" in split.signals[0].notes[-1]
+    assert split.tier["name"] == "medium" and not split.auto_merge_eligible
+    assert not any(t.text.startswith("Keep it under") for t in split.tips)   # can't fix it by shrinking
+
+
+# ---------------------------------------------------------------- unreadable AI review threads
+
+def test_unreadable_threads_never_count_as_a_clean_review():
+    cfg = enforce()
+    r = evaluate(cfg, pr(), [f("src/a.py", 40), f("tests/test_a.py", 20)], [COPILOT], None)
+    assert not r.ai_reviewed and r.ai_threads_unknown
+    assert r.signals[4].risk == 0.2                  # tests only, no AI credit
+    assert "waiting for the AI review" in r.blockers[0]
+
+
+# ---------------------------------------------------------------- low tier: clean AI review, then auto-merge
+
+OPEN_THREAD = {"author": "copilot-pull-request-reviewer", "is_resolved": False, "is_outdated": False}
+
+
+def test_low_tier_auto_merges_after_a_clean_ai_review():
+    r = evaluate(enforce(), pr(), low_risk_files(), [COPILOT], [])
+    assert r.tier["name"] == "low" and r.satisfied and r.auto_merge_eligible
+
+
+def test_low_tier_waits_while_ai_threads_are_open():
+    tiny = [f("src/a.py", 5), f("tests/test_a.py", 5)]   # an open thread adds points; keep it in low
+    r = evaluate(enforce(), pr(), tiny, [COPILOT], [OPEN_THREAD])
+    assert r.tier["name"] == "low" and not r.satisfied and not r.auto_merge_eligible
+    assert r.blockers == ["1 open AI review thread(s) to resolve (or one human approval)"]
+    resolved = {**OPEN_THREAD, "is_resolved": True}
+    assert evaluate(enforce(), pr(), tiny, [COPILOT], [resolved]).auto_merge_eligible
+
+
+def test_ai_review_of_an_earlier_commit_doesnt_count():
+    r = evaluate(enforce(), pr(head="h2"), low_risk_files(), [COPILOT], [])   # Copilot reviewed h1
+    assert not r.ai_reviewed and r.ai_reviewer == COPILOT["user"]["login"]
+    assert "AI review of the latest commit" in r.blockers[0] and not r.auto_merge_eligible
+    assert r.signals[4].risk == 0.2                  # no clean-review credit either
+    again = dict(COPILOT, commit_id="h2", submitted_at="2026-01-02T00:00:00Z")
+    assert evaluate(enforce(), pr(head="h2"), low_risk_files(), [COPILOT, again], []).auto_merge_eligible
+
+
+def test_one_approval_can_stand_in_for_the_ai_review():
+    r = evaluate(enforce(), pr(), low_risk_files(), [COPILOT, review("bob", "APPROVED")], [OPEN_THREAD])
+    assert r.satisfied

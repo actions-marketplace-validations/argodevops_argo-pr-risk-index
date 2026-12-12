@@ -1,0 +1,22 @@
+# Copy to .github/workflows/pr-risk-rescore.yml
+#
+# Reviews have no pull_request_target trigger, so this workflow runs the PR's own copy of
+# itself. It doesn't score anything: it re-runs the latest pr-risk.yml run (from the base
+# branch), which reads the new review. Keep its job name different from the required check.
+name: PR Risk Index re-score
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rescore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: argodevops/argo-pr-risk-index@v1
+        with:
+          rescore: true

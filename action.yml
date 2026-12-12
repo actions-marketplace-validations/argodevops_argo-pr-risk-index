@@ -17,13 +17,22 @@ inputs:
     required: false
     default: .github/pr-risk.yml
   workflow-path:
-    description: Path of the calling workflow; a PR changing it counts as critical (with protect_config).
+    description: >
+      Path of the scoring workflow. A PR changing it counts as critical (with protect_config), and
+      `rescore` re-runs this workflow.
     required: false
     default: .github/workflows/pr-risk.yml
   mode:
-    description: Override the config's mode (advisory or enforce).
+    description: Set enforce to enforce even if the config says advisory. It can't turn enforce off.
     required: false
     default: ""
+  rescore:
+    description: >
+      For pull_request_review events: instead of scoring, re-run the latest pull_request_target run of
+      workflow-path for the PR, so the required check always comes from the base branch's workflow.
+      Needs `actions: write`.
+    required: false
+    default: "false"
   comment:
     description: Post/update the PR comment (true/false).
     required: false
@@ -62,4 +71,5 @@ runs:
         PR_RISK_WORKFLOW_PATH: ${{ inputs.workflow-path }}
         PR_RISK_MODE: ${{ inputs.mode }}
         PR_RISK_COMMENT: ${{ inputs.comment }}
+        PR_RISK_RESCORE: ${{ inputs.rescore }}
       run: '"$RUNNER_TEMP/pr-risk-venv/bin/python" -m pr_risk.main'

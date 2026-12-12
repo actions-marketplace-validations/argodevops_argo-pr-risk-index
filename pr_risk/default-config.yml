@@ -17,6 +17,9 @@ signals:
     scale: log            # log or linear, between low_lines and high_lines
     low_lines: 50         # at or below = 0% risk
     high_lines: 1000      # at or above = 100% risk
+    deletion_weight: 0.25 # a deleted line counts as this much of an added one
+    recent_window_hours: 24  # lines from the author's PRs auto-merged in this window count too,
+                             # so splitting a change into small PRs doesn't skip review; 0 = off
     ignore:               # not counted towards size or surface area
       - "**/package-lock.json"
       - "**/yarn.lock"
@@ -41,6 +44,9 @@ signals:
       "**/*.tf": 70
       "**/migrations/**": 80
       "**/*.sql": 70
+    min_tier: {}          # glob -> tier name: a PR touching a match is at least that tier,
+                          # whatever its score. First matching pattern wins per file.
+                          # e.g. {"src/auth/**": high, "**/migrations/**": medium}
 
   deploy_blast_radius:
     weight: 0.15
@@ -65,7 +71,10 @@ signals:
       - "**/*.md"
       - "docs/**"
       - "**/LICENSE"
-    tests_changed_with_code: -30
+    match_tests: true     # a test only counts for code files it is named after (test_foo.py,
+                          # foo.test.ts, FooTest.java -> foo.*, or any file in a foo/ folder);
+                          # false = any changed test counts for all the code
+    tests_changed_with_code: -30  # scaled by the share of code files with a matching test
     ai_review_clean: -30  # the AI reviewer has reviewed and left no open threads
     ai_comment_each: 10   # per open (unresolved, not outdated) AI review thread
     ai_comment_cap: 50
@@ -77,12 +86,14 @@ ai_review:
     - copilot
 
 approvals:
-  eligible_associations: [OWNER, MEMBER, COLLABORATOR]
+  required_permission: write  # write or admin: the reviewer's permission on the repo, checked via the API
   count_stale: true       # count approvals given on an earlier commit
   max_required: null      # cap, e.g. 1 for a repo with a single reviewer
 
 # First tier whose max is >= the score applies.
-# require_ai_review: met by an AI review, or by one human approval instead.
+# require_ai_review: met by a clean AI review of the PR's latest commit (no open AI review
+#   threads), or by one human approval instead. With auto_merge, that makes a low-risk PR
+#   merge itself once Copilot has reviewed it and left nothing open.
 tiers:
   - { name: none,   max: 5,   approvals: 0, require_ai_review: false, auto_merge: true,  label: "risk:none" }
   - { name: low,    max: 15,  approvals: 0, require_ai_review: true,  auto_merge: true,  label: "risk:low" }
