@@ -3,6 +3,12 @@
 Versions follow [semantic versioning](https://semver.org). Repos pin `@v1` and get every 1.x
 release. See [Releasing](README.md#releasing) for what counts as major, minor and patch.
 
+## 1.1.2
+
+- Fixes a syntax error in `pr_risk/main.py` that 1.1.1 was tagged with. It contains the 1.1.1
+  change below. (The `v1.1.1` tag exists but was never released: the release workflow's tests
+  caught the error, so `v1` never pointed at it.)
+
 ## 1.1.1
 
 - `ai_review.wait_minutes` now waits when a clean AI review would put the PR in a tier that
