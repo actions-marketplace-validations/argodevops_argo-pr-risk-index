@@ -12,11 +12,17 @@ jobs:
   pytest:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install -r requirements.txt pytest
-      - run: python -m pytest -q
+      # Plain git and python3: no third-party actions (the org allows only argodevops actions).
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          TOKEN: ${{ github.token }}
+      - run: python3 -m venv .venv && .venv/bin/pip install --quiet -r requirements.txt pytest
+      - run: .venv/bin/python -m pytest -q
       - name: Example config is valid
-        run: python -c "from pr_risk.config import load_config; load_config(open('examples/pr-risk.yml').read())"
+        run: .venv/bin/python -c "from pr_risk.config import load_config; load_config(open('examples/pr-risk.yml').read())"
